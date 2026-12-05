@@ -1,0 +1,57 @@
+.filter-popover {
+  position: fixed; inset: auto; margin: 0; padding: 0;
+  width: min(272px, calc(100vw - 16px)); max-height: var(--filter-max-height, calc(100dvh - 16px)); overflow: hidden;
+  border: 1px solid var(--workspace-edge); border-radius: 8px;
+  background: var(--floating-surface); color: var(--ink); box-shadow: var(--sh-3);
+  --field-height: 30px; --icon-button: var(--topbar-button-size, 28px);
+}
+.filter-popover form { display: flex; flex-direction: column; max-height: calc(var(--filter-max-height, 100dvh) - 2px); }
+.filter-popover :is(h2, footer) {
+  flex: 0 0 var(--topbar-height, 40px);
+  height: var(--topbar-height, 40px);
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+}
+.filter-popover h2 {
+  margin: 0; font-size: var(--font-size-ui); line-height: 18px;
+  border-bottom: 1px solid var(--separator-edge, var(--workspace-edge));
+}
+.filter-fields { min-height: 0; overflow: auto; overscroll-behavior: contain; display: grid; gap: 10px; padding: 10px 14px; }
+.filter-fields .field { gap: 4px; }
+.filter-fields .field-label { line-height: 16px; }
+.filter-fields :is(input:not([hidden], [type="checkbox"]), .date-trigger, .select-trigger) {
+  padding: 4px 8px; line-height: 18px; border: 1px solid var(--workspace-edge);
+}
+.filter-fields :is(input:not([hidden], [type="checkbox"]), .date-trigger, .select-trigger):focus-visible {
+  background: var(--field-surface); outline: 1px solid var(--brand); outline-offset: -1px;
+}
+.filter-popover footer {
+  justify-content: flex-end; gap: 8px;
+  border-top: 1px solid var(--separator-edge, var(--workspace-edge));
+}
+.filter-popover footer > button {
+  flex: none;
+  width: var(--topbar-button-size, 28px);
+  height: var(--topbar-button-size, 28px);
+  min-height: 0;
+  padding-block: 0;
+}
+.filter-error { padding: 4px 14px; font-size: var(--font-size-small); }
+.almanac-tooltip {
+  position: fixed; inset: auto; margin: 0; padding: 4px 8px; pointer-events: none;
+  max-width: min(280px, calc(100vw - 16px)); border: 1px solid var(--workspace-edge); border-radius: 4px;
+  background: var(--tooltip, #292a30); color: #fff; font-size: var(--font-size-small); line-height: 18px; overflow-wrap: anywhere;
+  box-shadow: var(--sh-2);
+}
+
+.filter-checkboxes {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px;
+}
+.filter-checkboxes .check {
+  position: relative; display: flex; align-items: center; gap: 8px;
+  min-width: 0; min-height: 32px; padding: 4px 8px;
+  border-radius: var(--control-radius); cursor: pointer; overflow-wrap: anywhere;
+}
+.filter-checkboxes .check:hover { background: var(--surface); }
+.filter-checkboxes .check:focus-within { background: var(--brand-50); }

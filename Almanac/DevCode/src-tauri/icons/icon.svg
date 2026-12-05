@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Almanac</title>
+  <defs>
+    <linearGradient id="case" x2=".85" y2="1">
+      <stop stop-color="#323137"/>
+      <stop offset=".56" stop-color="#212126"/>
+      <stop offset="1" stop-color="#151519"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#646168"/>
+      <stop offset=".5" stop-color="#3e3c43"/>
+      <stop offset="1" stop-color="#27262c"/>
+    </linearGradient>
+    <linearGradient id="left-page" x2=".55" y2="1">
+      <stop stop-color="#fff2cc"/>
+      <stop offset="1" stop-color="#e9b662"/>
+    </linearGradient>
+    <linearGradient id="right-page" x2=".6" y2="1">
+      <stop stop-color="#f9db9c"/>
+      <stop offset="1" stop-color="#d89b46"/>
+    </linearGradient>
+    <linearGradient id="page-edges" x2="0" y2="1">
+      <stop stop-color="#e6b664"/>
+      <stop offset="1" stop-color="#b97735"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+  </defs>
+  <rect x="103" y="104" width="818" height="824" rx="188" fill="#0a080c" opacity=".44" filter="url(#shadow)"/>
+  <rect x="100" y="88" width="824" height="824" rx="192" fill="url(#case)"/>
+  <rect x="102" y="90" width="820" height="820" rx="190" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  <path fill="url(#left-page)" d="M492 266Q496 259 502 256V388L411 551Q457 552 502 579V655Q438 614 371 621L320 712H249Q237 712 243 702Z"/>
+  <path fill="url(#right-page)" d="M532 266Q528 259 522 256V388L613 551Q567 552 522 579V655Q586 614 653 621L704 712H775Q787 712 781 702Z"/>
+  <path fill="url(#page-edges)" d="M355 700Q435 692 502 733V775Q437 735 330 746ZM669 700Q589 692 522 733V775Q587 735 694 746Z"/>
+</svg>

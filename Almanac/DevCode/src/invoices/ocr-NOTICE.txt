@@ -1,0 +1,10 @@
+Third-party Windows offline OCR
+
+- Tesseract.js 7.0.0 and Tesseract.js-core 7.0.0: Apache License 2.0.
+  Sources: https://github.com/naptha/tesseract.js and https://github.com/naptha/tesseract.js-core.
+  See the Tesseract, Core and worker license files next to this notice.
+- The integerized Simplified Chinese and English models are from Project Naptha's
+  @tesseract.js-data/chi_sim and @tesseract.js-data/eng 1.0.0 distributions.
+  The model source is the Apache-2.0 Tessdata Best project:
+  https://github.com/naptha/tessdata and https://github.com/tesseract-ocr/tessdata_best.
+  The package metadata declares MIT for the data distribution packages.

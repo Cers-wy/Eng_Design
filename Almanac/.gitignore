@@ -1,0 +1,11 @@
+.DS_Store
+.env
+.env.*
+.local/
+release-out/
+*.sqlite
+*.sqlite-*
+*.db
+*.pem
+*.p12
+*.pfx

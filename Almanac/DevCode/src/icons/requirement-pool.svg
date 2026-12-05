@@ -1,0 +1,3 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="需求池">
+  <path d="M4 13l1.8-6A1.5 1.5 0 0 1 7.2 6h9.6a1.5 1.5 0 0 1 1.4 1l1.8 6v4.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5V13Z"/><g class="icon-accent" style="stroke:var(--almanac-icon-accent,currentColor)"><path d="M4 13h4.5l1.5 3h4l1.5-3H20"/></g>
+</svg>

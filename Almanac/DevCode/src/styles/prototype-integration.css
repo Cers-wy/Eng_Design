@@ -1,0 +1,337 @@
+/* Use the reference palette and spacing for functions whose controls the prototype does not contain. */
+:root {
+  --ink: var(--text-bright); --ink-2: var(--text-primary); --ink-3: var(--text-muted); --ink-4: var(--text-quiet);
+  --brand: var(--accent-gold); --brand-d: var(--accent-gold); --brand-50: var(--accent-gold-soft);
+  --brand-100: color-mix(in srgb, var(--accent-gold) 20%, var(--bg-elevated));
+  --brand-200: color-mix(in srgb, var(--accent-gold) 45%, var(--bg-elevated));
+  --chrome-ink: var(--bg-canvas);
+  --workspace-surface: var(--bg-surface); --workspace-raised: var(--bg-elevated); --workspace-edge: var(--border-edge);
+  --bg: var(--bg-surface); --bg-2: var(--bg-elevated); --card: var(--bg-elevated); --surface: var(--bg-hover);
+  --floating-surface: var(--bg-popover); --field-surface: var(--bg-control); --control-focus: var(--accent-gold-soft);
+  --line: var(--border-subtle); --line-2: var(--border-strong); --tooltip: var(--bg-popover);
+  --green: var(--accent-green); --amber: var(--accent-gold); --red: var(--accent-rose);
+  --violet: var(--accent-indigo-bright); --cyan: var(--accent-cyan);
+  --green-50: color-mix(in srgb, var(--green) 15%, var(--bg-elevated));
+  --amber-50: var(--accent-gold-soft);
+  --red-50: color-mix(in srgb, var(--red) 15%, var(--bg-elevated));
+  --violet-50: color-mix(in srgb, var(--violet) 15%, var(--bg-elevated));
+  --cyan-50: color-mix(in srgb, var(--cyan) 15%, var(--bg-elevated));
+  --sh-2: 0 8px 24px #0003; --sh-3: 0 24px 80px #0008;
+  --icon-button: var(--topbar-button-size, 28px); --icon-size: 15px; --field-height: 32px; --row-height: 42px;
+  --control-radius: var(--radius-sm); --dialog-radius: var(--radius-lg);
+}
+.almanac-light { --chrome-ink: #fff; }
+.almanac-light :is(.almanac-tooltip, .gantt-drag-date) { color: var(--text-primary); }
+.almanac-view .slot-page { max-width: 1080px; padding: 24px; }
+.almanac-view .settings-page-shell { width: 100%; margin-inline: 0; }
+.almanac-view .calendar-host { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 16px 20px; }
+#modal.almanac-dialog :is(.modal-head, .modal-foot) {
+  flex: 0 0 var(--topbar-height);
+  height: var(--topbar-height);
+  display: flex; align-items: center;
+  padding: 0 16px;
+}
+#modal.almanac-dialog .modal-head {
+  justify-content: space-between; gap: 8px;
+  border-bottom: 1px solid var(--separator-edge);
+}
+#modal.almanac-dialog .modal-head h2 {
+  font-size: 14px; font-weight: 600; line-height: 20px;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#modal.almanac-dialog .modal-foot {
+  border-top: 1px solid var(--separator-edge);
+  background: var(--bg-elevated);
+}
+#modal.almanac-dialog .modal-foot .actions { --icon-button: var(--topbar-button-size); flex-wrap: nowrap; }
+#modal.almanac-dialog :is(.modal-head, .modal-foot) .actions > button {
+  flex: none; width: var(--topbar-button-size);
+  height: var(--topbar-button-size); min-height: 0; padding-block: 0;
+}
+#modal.almanac-dialog :is(.modal-head, .modal-foot) .actions > button:has(> span) {
+  display: inline-flex; gap: 6px; width: auto; padding-inline: 8px; white-space: nowrap;
+}
+/* Destructive confirmations use one uninterrupted surface, not a form footer. */
+#modal.almanac-dialog.compact.delete-confirmation { width: min(380px, calc(100vw - 28px)); }
+#modal.almanac-dialog.delete-confirmation > form { padding: 16px; gap: 8px; }
+#modal.almanac-dialog.delete-confirmation :is(.modal-head, .modal-foot) {
+  flex: none; height: auto; padding: 0; border: 0; background: transparent;
+}
+#modal.almanac-dialog.delete-confirmation .modal-head h2 {
+  font-size: 16px; line-height: 1.4; white-space: normal; outline: none;
+}
+#modal.almanac-dialog.delete-confirmation .modal-body {
+  padding: 0; color: var(--text-primary); overflow-wrap: anywhere;
+}
+#modal.almanac-dialog.delete-confirmation .modal-body > p { margin: 0; font-weight: 400; line-height: 1.55; }
+#modal.almanac-dialog.delete-confirmation .modal-foot { padding-top: 6px; }
+#modal.almanac-dialog.delete-confirmation .modal-foot .actions { gap: 8px; flex-wrap: wrap; }
+#modal.almanac-dialog.delete-confirmation .modal-foot .confirm-dialog-button {
+  width: auto; height: auto; min-width: 66px; min-height: 32px;
+  padding: 6px 12px; border-radius: 8px;
+  background: var(--bg-elevated); color: var(--text-primary); border: 1px solid var(--border-edge);
+}
+#modal.almanac-dialog.delete-confirmation .modal-foot .confirm-dialog-button:hover { background: var(--bg-hover); }
+#modal.almanac-dialog.delete-confirmation .modal-foot .is-destructive {
+  background: var(--red-50); color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 25%, var(--border-edge));
+}
+#modal.almanac-dialog.delete-confirmation .modal-foot .is-destructive:hover {
+  background: color-mix(in srgb, var(--red) 23%, var(--bg-elevated));
+}
+#modal.almanac-dialog.delete-confirmation .confirm-dialog-button:focus-visible { outline-offset: 1px; }
+
+#modal.almanac-dialog .modal-body input:not([type="checkbox"], [type="radio"]),
+#modal.almanac-dialog .modal-body textarea { min-width: 0; }
+#modal.almanac-dialog .modal-body :is(.check, .date-field, .select-field) { position: relative; }
+#modal.almanac-dialog .modal-body .check { display: flex; }
+#modal.almanac-dialog .btn-icon.primary, .filter-popover .btn-icon.primary { color: #fff; background: var(--accent-indigo); }
+#modal.almanac-dialog .modal-body .field-label { display: flex; margin-bottom: 0; }
+:is(.almanac-view, #modal.almanac-dialog, .filter-popover, .picker) svg {
+  width: var(--icon-size); height: var(--icon-size); flex: none; fill: none;
+  stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+}
+:is(.almanac-view, #modal.almanac-dialog, .filter-popover, .picker) :is(.btn-icon, .icon-btn) {
+  min-width: 0; padding: 0; display: inline-grid; place-items: center;
+}
+.almanac-view .board-host {
+  display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 8px 12px 0;
+}
+.almanac-view .board-host .board-column-head .icon-btn + .board-column-resize { margin-inline-start: 0; }
+.almanac-view .work-card.drag-preview { z-index: 21; }
+.pool-card-view { padding: 18px 20px 32px; }
+.pool-card-grid {
+  --card-gap: 12px;
+  --quarter-width: calc((100% - 3 * var(--card-gap)) / 4);
+  display: grid;
+  gap: var(--card-gap);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(180px, var(--quarter-width))), 1fr));
+}
+.pool-card-grid .work-card { min-width: 0; margin: 0; cursor: pointer; }
+.prototype-dependencies { position: absolute; z-index: 1; top: 0; left: 270px; pointer-events: none; fill: none; stroke: currentColor; color: var(--accent-indigo-bright); opacity: .7; }
+.gantt-drag-date { position: fixed; z-index: 49; pointer-events: none; background: var(--bg-popover); border: 1px solid var(--border-edge); padding: 4px 8px; border-radius: var(--radius-sm); }
+#app .gantt-section { padding-inline: 0; }
+#app .gantt-section-label {
+  position: sticky; inset-inline-start: 0; z-index: 4;
+  display: flex; align-items: center; flex: none; gap: 8px;
+  width: var(--gantt-label-width, 270px); min-width: 0; padding-inline: 16px;
+  background: inherit;
+}
+#app .gantt-section-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#app .gantt-section-label > :is(.dot, .list-group-count) { flex: none; }
+.gantt-outside { margin: auto 12px; }
+.invoice-select-row { display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: center; border-bottom: 1px solid var(--separator-soft); }
+#app .invoice-select-row > :is(.invoice-row, .invoice-head-row) {
+  background: transparent; border-bottom: 0; transition: none;
+}
+.invoice-select-row .check { position: relative; display: grid; place-items: center; height: 28px; }
+.invoice-select-row .check input { position: absolute; inset: 0; width: 100%; margin: 0; opacity: 0; }
+.invoice-select-row .check .check-mark {
+  width: 16px; height: 16px; border-radius: 4px; border: 1px solid var(--border-strong); pointer-events: none;
+}
+.invoice-select-row .check input:checked + .check-mark {
+  background: var(--accent-indigo); border-color: var(--accent-indigo);
+}
+.invoice-select-row .check input:disabled + .check-mark { opacity: .45; }
+.invoice-select-row .check input:focus-visible + .check-mark { outline: 2px solid var(--accent-indigo-bright); }
+.invoice-toolbar-actions, .invoice-progress { display: flex; align-items: center; gap: 6px; }
+.main-canvas.invoice-canvas { display: flex; flex-direction: column; overflow: hidden; }
+.invoice-canvas .invoice-summary { flex: none; }
+#app .invoice-canvas .invoice-table-scroll {
+  flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none;
+}
+.invoice-canvas .invoice-batch-heading {
+  position: sticky; top: 0; z-index: 1;
+}
+.invoice-footer {
+  flex: none; min-height: var(--topbar-height); display: flex; align-items: center; gap: 12px;
+  padding-inline: 16px; border-top: 1px solid var(--separator-edge);
+  color: var(--text-muted); font-size: var(--font-size-small);
+}
+.invoice-footer [data-invoice-pagination] { margin-inline-start: auto; }
+.invoice-footer .list-pagination { padding: 0; }
+.invoice-footer :is([data-selected-invoices], .invoice-progress, .list-pagination) { white-space: nowrap; }
+.sr-only { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
+
+:root[data-density="compact"] :is(.issue-row, .pool-row, .invoice-row) { padding-block: 4px; }
+:root[data-density="wide"] :is(.issue-row, .pool-row, .invoice-row) { padding-block: 14px; }
+.detail-drawer.calendar-drawer { position: absolute; inset-block-start: var(--calendar-drawer-top); }
+.floating-tooltip[popover] { inset: auto; margin: 0; }
+
+#modal.almanac-dialog { width: min(620px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); }
+#modal.almanac-dialog.wide { width: min(1160px, calc(100vw - 28px)); }
+#modal.almanac-dialog.compact { width: min(420px, calc(100vw - 28px)); }
+#modal.almanac-dialog > form { display: flex; flex-direction: column; max-height: calc(100dvh - 28px); }
+#modal.almanac-dialog .modal-body { min-height: 0; overflow-y: auto; }
+#modal.almanac-dialog.nonmodal-drawer .modal-body { flex: 1; align-content: start; gap: 12px; padding: 12px 16px 16px; }
+#modal.almanac-dialog.nonmodal-drawer .modal-body:has(.invoice-detail) {
+  display: flex; padding: 4px 0 0; overflow: hidden;
+}
+#modal.almanac-dialog.side-sheet {
+  inset: 0 0 0 auto; margin: 0; width: min(520px, calc(100vw - 16px)); height: 100dvh; max-height: none;
+}
+#modal.almanac-dialog.nonmodal-drawer {
+  position: fixed;
+  width: var(--record-drawer-width);
+  z-index: 30;
+  background: var(--bg-surface);
+  border: 0;
+  border-inline-start: 1px solid var(--border-edge);
+  border-radius: 0;
+  box-shadow: var(--record-drawer-shadow);
+}
+#modal.almanac-dialog.nonmodal-drawer[data-motion-closing] { pointer-events: none; }
+#modal.almanac-dialog.side-sheet > form { height: 100%; max-height: none; }
+/* Work forms keep their full width whether or not the dependency section
+   causes overflow. Only the scrollbar is hidden, not scrolling itself. */
+#modal.almanac-dialog .modal-body:has(.dependency-disclosure),
+#detail-drawer > .work-detail-body {
+  scrollbar-gutter: auto;
+  scrollbar-width: none;
+  overflow-anchor: none;
+}
+#modal.almanac-dialog .modal-body:has(.dependency-disclosure)::-webkit-scrollbar,
+#detail-drawer > .work-detail-body::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+#modal.almanac-dialog .dependency-content { display: flow-root; }
+#modal.almanac-dialog .dependency-disclosure[data-animating] > .dependency-content { overflow: hidden; }
+#modal.almanac-dialog .dependency-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));
+  gap: 12px 16px; align-items: start; margin-block: 8px 12px;
+}
+#modal.almanac-dialog .dependency-search { display: grid; min-width: 0; gap: 6px; }
+#modal.almanac-dialog .editor-actions { flex-wrap: wrap; justify-content: flex-end; }
+#modal.almanac-dialog .dependency-selected:not(:empty) { display: flex; flex-wrap: wrap; gap: 6px; }
+#modal.almanac-dialog .dependency-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding-inline-start: 8px;
+  border: 1px solid var(--border-edge); border-radius: var(--radius-sm); background: var(--bg-elevated);
+}
+#modal.almanac-dialog .dependency-chip > span {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#modal.almanac-dialog .dependency-chip > button { flex: none; width: 28px; height: 28px; }
+#modal.almanac-dialog .dependency-results {
+  display: grid; gap: 2px; padding: 4px; max-height: 180px; overflow-y: auto;
+  border: 1px solid var(--border-edge); border-radius: var(--radius-sm); background: var(--bg-popover);
+}
+#modal.almanac-dialog .dependency-results button {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 30px; padding: 4px 8px; border-radius: var(--radius-sm); text-align: start;
+}
+#modal.almanac-dialog .dependency-results button span {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#modal.almanac-dialog .dependency-results button small { flex: none; color: var(--text-muted); }
+#modal.almanac-dialog .dependency-results p { margin: 0; padding: 4px 8px; }
+#modal.almanac-dialog :is(.dependency-chip > button, .dependency-results button):is(:hover, :focus-visible) {
+  background: var(--bg-active);
+}
+.picker {
+  position: fixed; inset: auto; margin: 0; color: var(--text-primary);
+  background: var(--bg-popover); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  box-shadow: var(--sh-2);
+}
+.picker { padding: 8px; overflow: auto; overscroll-behavior: contain; }
+#print-output { display: none; }
+@media print {
+  html:has(body.printing), body.printing { height: auto; overflow: visible; background: white; }
+  body.printing > :not(#print-output) { display: none !important; }
+  body.printing #print-output { display: block; }
+  #print-output canvas { display: block; width: 100%; height: auto; break-inside: avoid; break-after: page; }
+  #print-output canvas:last-child { break-after: auto; }
+}
+
+/* The same reference components are used in the desktop-only workspaces. */
+#app.sidebar-collapsed .sidebar-nav { padding-right: 0; }
+#app .sidebar-nav:has(.sidebar-settings) { display: flex; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
+#app .sidebar-nav-items { flex: 1; min-height: 0; overflow: hidden auto; padding-right: 2px; }
+#app.sidebar-collapsed .sidebar-nav-items { padding-right: 0; }
+#app .sidebar-settings { flex: none; padding-top: 8px; margin-top: 8px; }
+#app .nav-item > .ico { width: 15px; height: 15px; }
+#app .nav-item[aria-current="page"] > .ico { color: var(--text-bright); }
+#app .nav-item:focus-visible { outline-offset: -2px; }
+#app .location-icon > .ico { display: block; }
+#app.compact-workspace .workspace-body > .inspector:not([hidden]) {
+  position: absolute; inset: 0 0 0 auto; z-index: 19; display: block;
+  width: min(304px, 100%); max-height: 100%; background: var(--bg-surface); box-shadow: var(--sh-3);
+}
+#app.compact-workspace .workspace-body:has(.detail-drawer:not([hidden])) > .inspector { visibility: hidden; }
+.almanac-view .settings-content { min-width: 0; }
+.almanac-view .basic-layout .settings-nav { margin-bottom: 0; }
+.almanac-view .setting-line { flex-wrap: wrap; }
+.almanac-view .setting-line > :first-child { flex: 1 1 136px; min-width: 0; overflow-wrap: anywhere; }
+.almanac-view .setting-line > :last-child { max-width: 100%; overflow-wrap: anywhere; }
+.almanac-view .git-remote { max-width: 100%; }
+.almanac-view .settings-nav h2 { margin-bottom: 4px; }
+@media (max-width: 900px) {
+  .almanac-view .slot-page { padding-inline: 16px; }
+  .almanac-view .settings-layout:not(.basic-layout) { display: block; }
+  .almanac-view .settings-layout:not(.basic-layout) .settings-nav { grid-template-columns: repeat(auto-fit, minmax(min(134px, 100%), 1fr)); margin-bottom: 12px; }
+  .almanac-view .settings-nav h2 { grid-column: 1 / -1; }
+  .almanac-view .settings-nav button { padding: 4px 8px; text-wrap: balance; }
+}
+@media (max-width: 640px) {
+  .almanac-view .settings-layout.basic-layout { grid-template-columns: minmax(0, 1fr); }
+  .almanac-view .basic-layout .settings-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+#app .invoice-table-scroll { max-width: 100%; overflow-x: auto; }
+#app .invoice-table {
+  --invoice-columns: minmax(104px, .9fr) minmax(132px, 1.5fr) minmax(78px, .7fr) minmax(98px, .8fr) 78px 86px;
+  min-width: 680px;
+}
+#app .invoice-table :is(.invoice-head-row, .invoice-row) { grid-template-columns: var(--invoice-columns); }
+#app .invoice-table :is(.invoice-head-row, .invoice-row) > :is(:nth-child(3), :nth-child(6)) { display: block; }
+#app .invoice-table :is(.issue-id, .tag-pill, .status-badge) { min-width: 0; }
+#app .invoice-table .issue-id { overflow-wrap: anywhere; }
+#app .invoice-table .amount-cell { overflow-wrap: anywhere; }
+#app .invoice-table .tag-pill { overflow-wrap: anywhere; }
+#app .invoice-table .invoice-batch-heading > .check { height: 100%; }
+#app .invoice-summary .invoice-stat { min-width: 0; overflow-wrap: anywhere; }
+.invoice-toolbar-actions [data-action]:disabled { opacity: .44; }
+.invoice-select-row .check input:indeterminate + .check-mark {
+  background: var(--accent-indigo); border-color: var(--accent-indigo);
+}
+.invoice-select-row .check input:is(:checked, :indeterminate) + .check-mark::before {
+  content: ''; display: block; width: 8px; margin: 4px auto 0; border: solid white; border-width: 0 0 2px 2px;
+}
+.invoice-select-row .check input:checked + .check-mark::before { height: 4px; transform: rotate(-45deg); }
+.almanac-light .invoice-row .status-badge { color: var(--text-primary) !important; }
+.almanac-light #app .nav-item[aria-current="page"] {
+  --nav-item-background: var(--bg-active);
+  --nav-item-shadow: inset 0 0 0 1px var(--border-edge);
+}
+
+/* Settings options have labels; keep the shared icon-only sizing off them. */
+#app .theme-switch > button.icon-btn {
+  display: inline-flex; flex-direction: row; padding: 4px 7px;
+  background: transparent;
+}
+#app .theme-switch > button.icon-btn[aria-pressed="true"] { color: var(--accent-gold); }
+
+/* Local app icon: show the visual result, never the selected filename. */
+#app .sidebar-brand .brand-logo img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
+.almanac-view .appearance-app-icon { position: relative; gap: 8px 16px; }
+.almanac-view .appearance-app-icon::before {
+  content: ""; position: absolute; inset: 0 16px auto;
+  height: 1px; background: var(--border-edge);
+}
+#app .appearance-icon-preview {
+  flex: none; width: 32px; height: 32px; object-fit: contain; border-radius: var(--radius-sm);
+}
+#app .appearance-icon-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#app .almanac-view .appearance-icon-controls > button.icon-btn {
+  display: inline-flex; flex-direction: row; flex: none; align-items: center; justify-content: center;
+  width: max-content; min-inline-size: max-content; padding-inline: 8px; gap: 4px;
+  white-space: nowrap; overflow-wrap: normal;
+}
+#app .almanac-view .appearance-icon-controls > .appearance-icon-choose {
+  background: var(--bg-surface); border: 1px solid var(--border-edge);
+}
+#app .almanac-view .appearance-icon-controls > .appearance-icon-choose:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+#app .appearance-icon-controls > .icon-btn svg { flex: none; width: 15px; height: 15px; }
+#app .appearance-icon-status[data-error] { color: var(--accent-red, #d85262); }

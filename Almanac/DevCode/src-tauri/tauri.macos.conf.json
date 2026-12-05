@@ -1,0 +1,31 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Almanac",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 760,
+        "minHeight": 570,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 13,
+          "y": 22
+        }
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/icon.png", "icons/icon.icns"],
+    "externalBin": ["target/ocr/almanac-ocr"],
+    "targets": [
+      "app"
+    ],
+    "resources": {
+      "locales/zh-Hans.lproj/InfoPlist.strings": "zh-Hans.lproj/InfoPlist.strings"
+    }
+  }
+}

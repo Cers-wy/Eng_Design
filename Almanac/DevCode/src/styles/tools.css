@@ -1,0 +1,109 @@
+.content[data-page="tools"], .main-canvas.json-canvas { display: flex; padding: 0; overflow: hidden; }
+.json-workspace {
+  display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0;
+  --json-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.json-toolbar, .json-actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px;
+}
+.json-toolbar {
+  padding: 8px 12px; border: 0;
+  background: transparent; flex: none;
+}
+.json-toolbar h1 {
+  display: flex; align-items: center; gap: 8px; margin-inline-end: auto;
+  font-size: 14px; line-height: 20px; white-space: nowrap;
+}
+.json-toolbar h1 svg { color: var(--brand-d); }
+.json-actions { gap: 4px; }
+.json-button, #app .almanac-view .json-actions .json-button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  width: auto; height: var(--icon-button); padding-inline: 8px; font-size: var(--font-size-caption);
+}
+.json-history-item {
+  padding: 8px; border: 0; border-radius: var(--control-radius);
+  background: transparent; text-align: start; color: var(--ink);
+}
+.json-history-item:hover { background: var(--brand-50); color: var(--brand-d); }
+.json-editor { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.json-editor .cm-editor { flex: 1; min-height: 0; color: var(--ink); }
+.json-editor .cm-editor.cm-focused { outline: none; }
+.json-editor .cm-scroller { font: 13px/1.65 var(--json-mono); }
+.json-editor .cm-content { padding-block: 8px; caret-color: var(--brand-d); }
+.json-editor .cm-line { padding-inline: 12px; }
+.json-editor .cm-lineNumbers .cm-gutterElement { min-width: 40px; padding-inline: 8px; }
+/* Match the shell, retaining just a soft gutter tone and a readable line cue. */
+.json-editor .cm-gutters {
+  background: linear-gradient(to bottom, transparent, var(--workspace-surface) 48px);
+  color: var(--ink-3); border: 0;
+}
+.json-editor .cm-activeLine, .json-editor .cm-activeLineGutter {
+  background: color-mix(in srgb, var(--brand-50) 52%, transparent);
+}
+.json-editor .cm-cursor { border-left-color: var(--brand-d); }
+.json-editor .cm-editor .cm-selectionLayer .cm-selectionBackground { background: var(--brand-100); }
+.json-editor .cm-placeholder { color: var(--ink-3); }
+.json-editor .cm-matchingBracket { background: var(--brand-100); }
+.json-key { color: var(--cyan); }
+.json-string { color: var(--amber); }
+.json-literal { color: var(--green); }
+.json-bracket { color: var(--violet); }
+.json-status {
+  flex: none; min-height: 34px; padding: 8px 12px; border: 0;
+  background: transparent; color: var(--ink-3); font-size: var(--font-size-caption);
+  overflow-wrap: anywhere;
+}
+.json-status[data-error] { color: var(--red); background: linear-gradient(to right, var(--red-50), transparent 80%); }
+.json-history { display: grid; gap: 4px; }
+.json-history-item { display: grid; gap: 4px; min-width: 0; }
+.json-history-item code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.json-history-item time { color: var(--ink-3); font-size: var(--font-size-caption); }
+
+/* Keep the directory and the active-tool rail on the same card grid. */
+.json-canvas, .content[data-page="tools"] {
+  --tool-card-width: 224px;
+  --tool-space: 16px;
+}
+.tool-catalog { flex: 1; min-width: 0; padding: var(--tool-space); overflow: auto; }
+.tool-catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(0, min(100%, var(--tool-card-width))));
+  gap: 12px;
+}
+.tool-card {
+  display: flex; align-items: flex-start; gap: 8px; padding: 14px 12px; min-width: 0; min-height: 84px;
+  color: var(--ink); border: 1px solid var(--workspace-edge); border-radius: var(--control-radius);
+  background: var(--workspace-raised); text-align: start;
+}
+.tool-card > svg { margin-block-start: 2px; color: var(--brand-d); flex: none; }
+.tool-card > span { min-width: 0; }
+.tool-card strong, .tool-card small { display: block; overflow-wrap: anywhere; }
+.tool-card small { margin-block-start: 8px; color: var(--ink-3); font-size: var(--font-size-caption); }
+.tool-card:hover, .tool-card[aria-current="true"] { border-color: var(--brand-d); background: var(--brand-50); }
+.tool-card:focus-visible { outline: 2px solid var(--brand-d); outline-offset: -2px; }
+.tool-split {
+  flex: 1; display: grid;
+  grid-template-columns: calc(var(--tool-card-width) + 2 * var(--tool-space)) minmax(0, 1fr);
+  min-width: 0; min-height: 0;
+}
+.tool-rail {
+  display: flex; flex-direction: column;
+  padding: var(--tool-space) 0 var(--tool-space) var(--tool-space);
+  min-width: 0; min-height: 0;
+}
+.tool-rail-list {
+  display: grid; align-content: start; gap: 12px; min-height: 0; overflow: auto;
+  grid-template-columns: minmax(0, min(100%, var(--tool-card-width)));
+}
+@media (max-width: 640px) {
+  .tool-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .tool-rail { padding: var(--tool-space); }
+  .tool-rail-list { grid-auto-flow: column; grid-auto-columns: min(100%, var(--tool-card-width)); }
+}
+
+.tool-card-flight {
+  position: fixed; inset: 0; z-index: 25; pointer-events: none;
+}
+.tool-card-flight .tool-card { position: absolute; pointer-events: none; }
+.tool-rail .tool-card[data-tool-moving] { opacity: 0; }
+.tool-rail .tool-card[data-tool-moving]:focus-visible { opacity: 1; }

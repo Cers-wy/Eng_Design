@@ -1,0 +1,65 @@
+import { defineConfig } from 'vite';
+import { createRequire } from 'node:module';
+import { createReadStream, readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const require = createRequire(import.meta.url);
+const dependency = name => dirname(require.resolve(name + '/package.json'));
+const pdfjs = dependency('pdfjs-dist');
+const assets = new Map();
+for (const directory of ['cmaps', 'standard_fonts']) {
+  for (const name of readdirSync(join(pdfjs, directory))) {
+    assets.set(`pdf/${directory}/${name}`, join(pdfjs, directory, name));
+  }
+}
+
+// macOS uses the system Vision sidecar, so only Windows and web builds need these assets.
+const localOcr = !['darwin', 'macos'].includes(process.env.TAURI_ENV_PLATFORM);
+if (localOcr) {
+  const ocr = dependency('tesseract.js');
+  const core = dependency('tesseract.js-core');
+  assets.set('ocr/worker.min.js', join(ocr, 'dist', 'worker.min.js'));
+  assets.set('ocr/worker.min.js.LICENSE.txt', join(ocr, 'dist', 'worker.min.js.LICENSE.txt'));
+  assets.set('ocr/NOTICE.txt', fileURLToPath(new URL('./src/invoices/ocr-NOTICE.txt', import.meta.url)));
+  assets.set('ocr/Tesseract.LICENSE.txt', join(ocr, 'LICENSE.md'));
+  assets.set('ocr/Core.LICENSE.txt', join(core, 'LICENSE'));
+  for (const variant of ['', '-simd', '-relaxedsimd']) {
+    const name = `tesseract-core${variant}-lstm.wasm.js`;
+    assets.set('ocr/' + name, join(core, name));
+  }
+  for (const language of ['chi_sim', 'eng']) {
+    const model = language + '.traineddata.gz';
+    assets.set('ocr/' + model, join(dependency('@tesseract.js-data/' + language), '4.0.0_best_int', model));
+  }
+}
+
+const manifest = JSON.parse(readFileSync(new URL('./src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+const buildTime = process.env.SOURCE_DATE_EPOCH ? new Date(Number(process.env.SOURCE_DATE_EPOCH) * 1000) : new Date();
+
+export default defineConfig({
+  define: {
+    __ALMANAC_LOCAL_OCR__: JSON.stringify(localOcr),
+    __ALMANAC_VERSION__: JSON.stringify(manifest.version),
+    __ALMANAC_BUILD_TIME__: JSON.stringify(buildTime.toISOString()),
+  },
+  clearScreen: false,
+  server: { fs: { allow: [fileURLToPath(new URL('..', import.meta.url))] } },
+  build: { target: 'es2022', reportCompressedSize: false },
+  plugins: [{
+    name: 'local-document-assets',
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        const path = assets.get(request.url?.split('?')[0].slice(1));
+        if (!path) return next();
+        response.setHeader('Content-Type', path.endsWith('.js') ? 'application/javascript' : 'application/octet-stream');
+        createReadStream(path).pipe(response);
+      });
+    },
+    generateBundle() {
+      for (const [fileName, path] of assets) {
+        this.emitFile({ type: 'asset', fileName, source: readFileSync(path) });
+      }
+    },
+  }],
+});

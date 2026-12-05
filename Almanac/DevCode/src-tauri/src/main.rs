@@ -1,0 +1,350 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app_icon;
+#[cfg(target_os = "windows")]
+mod app_icon_windows;
+mod git_sync;
+#[cfg(not(target_os = "windows"))]
+mod menu;
+mod store;
+
+use serde_json::Value;
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use store::{error, read_file, Result, Save, Store};
+use tauri::{ipc::Response, Manager};
+
+struct AppStore(Mutex<Store>);
+
+async fn access<T: Send + 'static>(
+    app: tauri::AppHandle,
+    operation: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppStore>();
+        let mut store = state.0.lock().map_err(error)?;
+        operation(&mut store)
+    })
+    .await
+    .map_err(error)?
+}
+
+#[tauri::command]
+async fn snapshot(app: tauri::AppHandle) -> Result<Value> {
+    access(app, |store| {
+        let mut snapshot = store.snapshot()?;
+        let current_user = ["USER", "USERNAME", "LOGNAME"]
+            .iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .find(|name| !name.trim().is_empty())
+            .unwrap_or_default();
+        snapshot["currentUser"] = Value::String(current_user);
+        Ok(snapshot)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_record(app: tauri::AppHandle, save: Save) -> Result<String> {
+    access(app, move |store| store.save(save)).await
+}
+
+#[tauri::command]
+async fn move_schedule(app: tauri::AppHandle, id: String, days: i32) -> Result<usize> {
+    access(app, move |store| store.move_schedule(&id, days)).await
+}
+
+#[tauri::command]
+async fn remove_records(app: tauri::AppHandle, ids: Vec<String>) -> Result<()> {
+    access(app, move |store| store.remove(ids)).await
+}
+
+#[tauri::command]
+async fn convert_requirement(app: tauri::AppHandle, id: String) -> Result<String> {
+    access(app, move |store| store.convert(&id)).await
+}
+
+#[tauri::command]
+async fn import_invoices(app: tauri::AppHandle, paths: Vec<PathBuf>) -> Result<Vec<String>> {
+    access(app, move |store| store.import_invoices(paths)).await
+}
+
+#[tauri::command]
+async fn save_recognition(
+    app: tauri::AppHandle,
+    id: String,
+    before: Value,
+    result: Value,
+) -> Result<()> {
+    access(app, move |store| store.recognize(&id, before, result)).await
+}
+
+#[tauri::command]
+async fn save_preference(app: tauri::AppHandle, key: String, value: Value) -> Result<()> {
+    access(app, move |store| store.set_preference(&key, value)).await
+}
+
+#[tauri::command]
+async fn attachment_data(app: tauri::AppHandle, id: String) -> Result<Response> {
+    access(app, move |store| {
+        let data: Vec<u8> = store
+            .db
+            .query_row("SELECT data FROM files WHERE id=?1", [id], |row| row.get(0))
+            .map_err(error)?;
+        Ok(Response::new(data))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn recognize_invoice_image(app: tauri::AppHandle, id: String) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    {
+        let (name, data): (String, Vec<u8>) = access(app, move |store| {
+            store
+                .db
+                .query_row(
+                    "SELECT name,data FROM files WHERE id=?1 AND original=1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(error)
+        })
+        .await?;
+        let pdf = name.to_ascii_lowercase().ends_with(".pdf");
+        tauri::async_runtime::spawn_blocking(move || {
+            use std::process::{Command, Stdio};
+
+            // Vision keeps its model mapped until its process exits.
+            static VISION: Mutex<()> = Mutex::new(());
+            let _slot = VISION.lock().map_err(error)?;
+            let executable = std::env::current_exe()
+                .map_err(error)?
+                .with_file_name("almanac-ocr");
+            let mut worker = Command::new(executable)
+                .arg(if pdf { "pdf" } else { "image" })
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(error)?;
+            let sent = worker.stdin.take().expect("piped stdin").write_all(&data);
+            drop(data);
+            let output = worker.wait_with_output().map_err(error)?;
+            if sent.is_err() || !output.status.success() {
+                return Err("系统文字识别无法读取此票据".into());
+            }
+            serde_json::from_slice(&output.stdout).map_err(error)
+        })
+        .await
+        .map_err(error)?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, id);
+        Err("当前系统暂不支持图片文字识别".into())
+    }
+}
+
+#[tauri::command]
+async fn input_data(path: PathBuf, printable: bool) -> Result<Response> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(Response::new(read_file(&path, printable)?.data))
+    })
+    .await
+    .map_err(error)?
+}
+
+#[tauri::command]
+async fn fetch_json(url: String) -> Result<Response> {
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
+    let url = reqwest::Url::parse(&url).map_err(|_| "请输入有效的 HTTP 或 HTTPS 地址")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err("请输入不带用户名或密码的 HTTP 或 HTTPS 地址".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|_| "无法初始化 URL 请求")?;
+    let mut response = client
+        .get(url)
+        .header(
+            reqwest::header::ACCEPT,
+            "application/json, text/plain;q=0.9, */*;q=0.1",
+        )
+        .send()
+        .await
+        .map_err(|_| "无法读取 URL，请检查地址与网络连接")?;
+    if !response.status().is_success() {
+        return Err(format!("URL 返回 HTTP {}", response.status().as_u16()));
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "URL 响应读取中断")? {
+        if chunk.len() > MAX_BYTES - data.len() {
+            return Err("URL 响应超过 32 MB".into());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(Response::new(data))
+}
+
+fn output_file(store: &Store, output: &Path) -> Result<(tempfile::NamedTempFile, PathBuf)> {
+    let parent = output
+        .parent()
+        .ok_or("保存路径无效")?
+        .canonicalize()
+        .map_err(error)?;
+    let data = store
+        .path
+        .parent()
+        .ok_or("数据目录无效")?
+        .canonicalize()
+        .map_err(error)?;
+    if parent.starts_with(data) {
+        return Err("请选择 Almanac 数据目录以外的位置".into());
+    }
+    Ok((
+        tempfile::NamedTempFile::new_in(&parent).map_err(error)?,
+        parent.join(output.file_name().ok_or("文件名无效")?),
+    ))
+}
+
+#[tauri::command]
+async fn export_file(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) -> Result<()> {
+    use base64::Engine;
+    let encoded = request
+        .headers()
+        .get("x-almanac-output")
+        .and_then(|value| value.to_str().ok())
+        .ok_or("保存路径无效")?;
+    let path = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(error)?;
+    let output = PathBuf::from(String::from_utf8(path).map_err(error)?);
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("文件内容无效".into());
+    };
+    if bytes.len() > 256 * 1024 * 1024 {
+        return Err("导出文件超过 256 MB".into());
+    }
+    let protected = request
+        .headers()
+        .get("x-almanac-sources")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("W10=");
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(protected)
+        .map_err(error)?;
+    let sources: Vec<PathBuf> = serde_json::from_slice(&decoded).map_err(error)?;
+    let bytes = bytes.clone();
+    access(app, move |store| {
+        let (mut temp, output) = output_file(store, &output)?;
+        if output.exists() {
+            let existing = output.canonicalize().map_err(error)?;
+            if sources
+                .iter()
+                .any(|source| source.canonicalize().ok().as_ref() == Some(&existing))
+            {
+                return Err("请选择与发票原件不同的输出路径".into());
+            }
+        }
+        temp.write_all(&bytes).map_err(error)?;
+        temp.as_file().sync_all().map_err(error)?;
+        temp.persist(output).map_err(error)?;
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_data_directory(app: tauri::AppHandle) -> Result<()> {
+    access(app, |store| {
+        let folder = store
+            .path
+            .parent()
+            .ok_or("数据目录无效")?
+            .canonicalize()
+            .map_err(error)?;
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else if cfg!(target_os = "windows") {
+            "explorer"
+        } else {
+            "xdg-open"
+        };
+        std::process::Command::new(opener)
+            .arg(folder)
+            .spawn()
+            .map_err(|_| "无法打开本地数据库文件夹")?;
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn configure_git(app: tauri::AppHandle, remote: String, token: String) -> Result<()> {
+    access(app, move |store| {
+        git_sync::configure(store, &remote, &token)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn git_sync(app: tauri::AppHandle, restore: bool) -> Result<()> {
+    access(app, move |store| git_sync::synchronize(store, restore)).await
+}
+
+#[tauri::command]
+fn system_print(window: tauri::WebviewWindow) -> Result<()> {
+    window.print().map_err(error)
+}
+
+fn main() {
+    let app = tauri::Builder::default();
+    #[cfg(not(target_os = "windows"))]
+    let app = app.menu(menu::chinese);
+    app.plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let directory = match std::env::var_os("ALMANAC_DATA_DIR") {
+                Some(path) => PathBuf::from(path),
+                None => app.path().app_data_dir()?,
+            };
+            app.manage(app_icon::AppIconFile(directory.join("custom-app-icon.rgba")));
+            app.manage(AppStore(Mutex::new(Store::open(
+                directory.join("almanac.sqlite"),
+            )?)));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            save_record,
+            move_schedule,
+            remove_records,
+            convert_requirement,
+            import_invoices,
+            save_recognition,
+            save_preference,
+            app_icon::load_app_icon,
+            app_icon::set_app_icon,
+            attachment_data,
+            recognize_invoice_image,
+            input_data,
+            fetch_json,
+            export_file,
+            open_data_directory,
+            configure_git,
+            git_sync,
+            system_print
+        ])
+        .run(tauri::generate_context!())
+        .expect("Almanac 无法启动");
+}
+
+#[cfg(test)]
+mod tests;
