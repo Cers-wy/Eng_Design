@@ -1,0 +1,112 @@
+name: Publish Almanac V3.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/almanac-v3-release.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: almanac-v3-release
+  cancel-in-progress: false
+jobs:
+  macos:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 9cf90874d59cfc496eff3b6c722415fffc344a1e
+          persist-credentials: false
+          sparse-checkout: Almanac
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Build and verify Apple silicon application
+        working-directory: Almanac/DevCode
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          npm ci --no-audit --no-fund
+          node --test test/*.test.js
+          rustup target add aarch64-apple-darwin
+          npm run tauri -- build --ci --target aarch64-apple-darwin --bundles app
+          app="$PWD/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Almanac.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 3.0.0
+          test "$(lipo -archs "$app/Contents/MacOS/almanac-desktop")" = arm64
+          test "$(lipo -archs "$app/Contents/MacOS/almanac-ocr")" = arm64
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin
+          mkdir -p "$RUNNER_TEMP/mac-assets" "$RUNNER_TEMP/mac-image"
+          ditto "$app" "$RUNNER_TEMP/mac-image/Almanac.app"
+          ln -s /Applications "$RUNNER_TEMP/mac-image/Applications"
+          hdiutil create -volname 'Almanac V3.0' -srcfolder "$RUNNER_TEMP/mac-image" -format UDZO "$RUNNER_TEMP/mac-assets/Almanac_V3.0_macOS_arm64.dmg"
+          hdiutil verify "$RUNNER_TEMP/mac-assets/Almanac_V3.0_macOS_arm64.dmg"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: almanac-v3-macos
+          path: ${{ runner.temp }}/mac-assets/Almanac_V3.0_macOS_arm64.dmg
+          if-no-files-found: error
+          retention-days: 3
+  windows:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 9cf90874d59cfc496eff3b6c722415fffc344a1e
+          persist-credentials: false
+          sparse-checkout: Almanac
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - name: Build Windows x64 portable archive (no runtime validation)
+        working-directory: Almanac/DevCode
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run tauri -- build --ci --target x86_64-pc-windows-msvc --no-bundle
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stage = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'portable')
+          $assets = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'win-assets')
+          Copy-Item -LiteralPath 'src-tauri/target/x86_64-pc-windows-msvc/release/almanac-desktop.exe' $stage
+          Copy-Item -LiteralPath 'public/licenses/Inter-OFL.txt' $stage
+          Copy-Item -LiteralPath '../scripts/Start-Almanac.cmd' $stage
+          Copy-Item -LiteralPath '../scripts/Windows-Portable-README.txt' (Join-Path $stage 'README.txt')
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path $assets 'Almanac_V3.0_Windows_x64_Portable.zip')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: almanac-v3-windows
+          path: ${{ runner.temp }}/win-assets/Almanac_V3.0_Windows_x64_Portable.zip
+          if-no-files-found: error
+          retention-days: 3
+  release:
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e
+        with:
+          pattern: almanac-v3-*
+          merge-multiple: true
+          path: release-assets
+      - name: Publish verified artifacts and clean source tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: 9cf90874d59cfc496eff3b6c722415fffc344a1e
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/contents/Almanac/RELEASE-V3.0.md?ref=$SOURCE_SHA" --jq .content | base64 -d > release-notes.md
+          (cd release-assets && sha256sum Almanac_V3.0_macOS_arm64.dmg Almanac_V3.0_Windows_x64_Portable.zip > SHA256SUMS.txt)
+          gh release create V3.0 release-assets/* --target "$SOURCE_SHA" --title 'Almanac V3.0' --notes-file release-notes.md --repo "$GH_REPO"
+          gh release view V3.0 --repo "$GH_REPO" --json url,tagName,assets
