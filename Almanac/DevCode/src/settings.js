@@ -11,14 +11,14 @@ const groups = [
   ['data', '数据管理', 'database', '本地数据库、同步与恢复'],
   ['about', '关于 Almanac', 'about', '软件介绍、作者和版本信息'],
 ];
-const version = __ALMANAC_VERSION__;
+const version = `V${__ALMANAC_VERSION__.replace(/^(\d+\.\d+)\.0$/, '$1')}`;
 const buildTime = __ALMANAC_BUILD_TIME__;
 const localTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(buildTime));
 const line = (label, description, value) => `<div class="setting-line"><div><b>${label}</b>${description ? '<p>'+description+'</p>' : ''}</div><div>${value}</div></div>`;
 
 function aboutDetails() {
   return line('软件介绍', 'Almanac 是一个本地优先的个人工作台，可统一管理任务、需求和发票，并提供 JSON 格式化等实用工具。', '') +
-    line('作者', '', 'Cers') + line('版本', '', '本地开发版 ' + esc(version)) +
+    line('作者', '', 'Cers') + line('版本', '', esc(version)) +
     line('版本时间', '', `<time datetime="${esc(buildTime)}">${esc(localTime)}</time>`);
 }
 
