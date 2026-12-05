@@ -1,0 +1,57 @@
+.side { isolation: isolate; }
+.nav-highlight {
+  position: absolute; inset: 0 auto auto 0; z-index: -1; pointer-events: none;
+  border-radius: var(--control-radius); background: var(--nav-selection); transform-origin: top left;
+}
+.side:has(.nav-highlight:not([hidden])) .nav-item.active { background: transparent; }
+
+:is(.work-card, .summary-tile, .tool-tile) { position: relative; isolation: isolate; }
+.card-light, .card-beam { position: absolute; inset: 0; pointer-events: none; overflow: hidden; border-radius: inherit; }
+.card-light { z-index: -1; }
+.card-light > span {
+  position: absolute; inset: -144px auto auto -144px; width: 288px; height: 288px;
+  background:
+    radial-gradient(circle, color-mix(in srgb, white 30%, transparent), transparent 34%),
+    radial-gradient(circle, color-mix(in srgb, var(--brand) 24%, transparent), transparent 70%);
+}
+.dark .card-light > span {
+  background:
+    radial-gradient(circle, color-mix(in srgb, white 13%, transparent), transparent 36%),
+    radial-gradient(circle, color-mix(in srgb, var(--brand) 24%, transparent), transparent 70%);
+}
+.card-beam {
+  padding: 1.5px;
+  -webkit-mask: linear-gradient(white 0 0) content-box, linear-gradient(white 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(white 0 0) content-box, linear-gradient(white 0 0);
+  mask-composite: exclude;
+}
+.card-beam::before {
+  content: ''; position: absolute; inset: 50% auto auto 50%; width: max(160%, 420px); aspect-ratio: 1;
+  background: conic-gradient(from 12deg, transparent 64%, var(--brand-200) 83%, var(--brand-d) 96%, transparent);
+  animation: card-beam-orbit 2.6s linear infinite;
+}
+@keyframes card-beam-orbit {
+  from { transform: translate(-50%, -50%) rotate(0turn); }
+  to { transform: translate(-50%, -50%) rotate(1turn); }
+}
+.board:is(.resizing-columns, :has(.dragging)) :is(.card-light, .card-beam),
+.drag-preview :is(.card-light, .card-beam) { display: none; }
+
+#modal[data-origin-motion] { animation: none; }
+dialog[data-origin-motion]::backdrop { transition: opacity 220ms cubic-bezier(.22, 1, .36, 1); }
+dialog[data-motion-closing]::backdrop { opacity: 0; }
+dialog[data-motion-closing] form { pointer-events: none; }
+@starting-style {
+  dialog[data-origin-motion][open]::backdrop { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce), (hover: none), (pointer: coarse) {
+  .card-light, .card-beam { display: none; }
+}
+@media (forced-colors: active) {
+  .nav-highlight { display: none; }
+  .side:has(.nav-highlight:not([hidden])) .nav-item.active, .nav-item.active {
+    outline: 1px solid Highlight; outline-offset: -2px;
+  }
+}

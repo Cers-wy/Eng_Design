@@ -1,0 +1,74 @@
+.select-field { position: relative; }
+.select-field > select {
+  position: absolute; inset: auto 0 0; width: 100%; height: 1px;
+  clip-path: inset(50%); pointer-events: none;
+}
+:is(.select-trigger, .date-trigger) {
+  min-width: 0; min-height: var(--field-height); border: 0; border-radius: var(--control-radius);
+  background: var(--field-surface); color: var(--ink); padding: 8px 12px;
+  display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left;
+}
+:is(.select-trigger, .date-trigger) > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(.select-trigger, .date-trigger) > svg { color: var(--ink-2); }
+:is(.select-trigger, .date-trigger):not(:disabled):is(:hover, [aria-expanded="true"]) { background: var(--brand-100); }
+:is(.select-trigger, .date-trigger):active { background: var(--control-focus); }
+:is(.select-trigger, .date-trigger):focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.select-field:has(select:disabled) .select-trigger { opacity: .55; pointer-events: none; }
+:is(.select-trigger, .date-trigger)[aria-invalid="true"] { background: var(--red-50); outline-color: var(--red); }
+.date-trigger { font-variant-numeric: tabular-nums; }
+.date-trigger[data-empty] { color: var(--ink-2); }
+.time-control { position: relative; }
+.time-control input { appearance: none; }
+.time-control input::-webkit-calendar-picker-indicator { display: none; }
+.time-control > span {
+  display: none; position: absolute; inset: 0; align-items: center; padding-inline: 12px;
+  pointer-events: none; border-radius: var(--control-radius); background: var(--field-surface);
+}
+.time-control[data-empty]:not(:focus-within) > span { display: flex; }
+.picker {
+  position: fixed; inset: auto; margin: 0; padding: 8px;
+  border: 0; border-radius: 14px; color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 5%, var(--floating-surface)); box-shadow: var(--sh-3);
+  overflow: auto; overscroll-behavior: contain; scrollbar-width: var(--scrollbar-width, thin);
+}
+.picker button {
+  border: 0; border-radius: 8px; background: transparent; color: var(--ink);
+}
+.picker button:not(:disabled):hover { background: var(--brand-50); }
+.picker button:is([aria-selected="true"], [aria-pressed="true"]) {
+  color: var(--brand-d); background: var(--brand-100); font-weight: 600;
+}
+.picker button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.picker-select button {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; min-height: 32px; padding: 4px 8px; text-align: left;
+}
+.picker-select span { overflow-wrap: anywhere; }
+.picker-calendar { padding: 12px; border-radius: 16px; background: var(--floating-surface); }
+.picker-heading, .picker-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.picker-heading { margin-bottom: 8px; }
+.picker-heading b { font-size: 14px; line-height: 20px; }
+.picker-heading button { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; }
+.picker-footer { justify-content: space-between; margin-top: 12px; }
+.picker-footer button, .picker-entry button { display: grid; place-items: center; min-height: 32px; width: 32px; padding: 0; flex: none; color: var(--ink-2); }
+.picker-calendar .picker-today { margin-left: auto; background: var(--brand-100); color: var(--brand-d); font-weight: 600; }
+.picker-weekdays, .picker-dates { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.picker-weekdays span { text-align: center; color: var(--ink-2); font-size: var(--font-size-small); padding-block: 4px; }
+.picker-dates button { position: relative; min-height: 32px; padding: 0; font-variant-numeric: tabular-nums; }
+.picker-dates button[data-outside]:not([aria-pressed="true"]) { color: var(--ink-3); }
+.picker-dates button[aria-current="date"]:not([aria-pressed="true"]) { color: var(--brand-d); font-weight: 650; }
+.picker-dates button[aria-current="date"]::after {
+  content: ''; position: absolute; bottom: 2px; left: calc(50% - 2px); width: 4px; height: 4px;
+  border-radius: 50%; background: currentColor;
+}
+.picker-dates button[aria-pressed="true"], .picker-dates button[aria-pressed="true"]:hover { background: var(--brand); color: var(--chrome-ink, white); }
+.picker-dates button[aria-pressed="true"]:focus-visible { outline-color: var(--chrome-ink, white); }
+.picker-dates.picker-months { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.picker-entry { display: flex; gap: 8px; margin-top: 8px; }
+.picker-entry input {
+  min-width: 0; flex: 1; padding: 4px 8px; border: 0; border-radius: var(--control-radius);
+  background: var(--field-surface); color: var(--ink); font-variant-numeric: tabular-nums;
+}
+.picker-entry input::placeholder { color: var(--ink-2); }
+.picker-entry input[aria-invalid="true"] { outline-color: var(--red); }
+.picker-entry + .field-error { margin-top: 4px; font-size: var(--font-size-small); }

@@ -1,0 +1,35 @@
+body {
+  color-scheme: light;
+  --font:"PingFang SC",-apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-serif;
+  --font-size-ui:14px;--font-size-small:13px;--font-size-caption:12px;--font-weight-ui:500;
+  --sh-2:0 4px 12px rgb(23 24 27 / .10);
+  --sh-3:0 12px 32px rgb(23 24 27 / .16);
+  --brand:#895c08;--brand-d:#754d06;--brand-9:#9a6c16;
+  --brand-50:#f7eedb;--brand-100:#f0dfb9;--brand-200:#d8bd83;
+  --ink:#202127;--ink-2:#494b55;--ink-3:#60636e;--ink-4:#717580;
+  --bg:#f5f5f7;--bg-2:#efeff2;--card:#fcfcfd;--surface:#ebebef;
+  --line:#e2e2e7;--line-2:#d3d4db;
+  --cyan:#256d79;--cyan-50:#e2f1f2;--violet:#5349a3;--violet-50:#eeecfa;
+  --green:#2a6c4b;--green-50:#e6f2ea;--amber:#815609;--amber-50:#f7edd6;
+  --red:#a53c48;--red-50:#fae9eb;--chrome-ink:#fff;
+  --shell-surface:#f0f0f3;--workspace-surface:#fcfcfd;--workspace-raised:#f6f6f8;
+  --workspace-edge:#e1e1e6;--floating-surface:#fcfcfd;--tooltip:#302a23;
+  --nav-selection:#e5e5eb;--schedule-fill:#736bb7;
+}
+/* Dark surfaces and accents are taken from the supplied workbench reference. */
+body.dark {
+  color-scheme: dark;
+  --brand:#f1c015;--brand-d:#f1c015;--brand-9:#d8ab14;
+  --brand-50:#272416;--brand-100:#34301e;--brand-200:#564822;
+  --ink:#f1f1f3;--ink-2:#d6d6da;--ink-3:#8d8d91;--ink-4:#545459;
+  --bg:#111113;--bg-2:#17181b;--card:#141417;--surface:#1a1a1d;
+  --line:#1e1e21;--line-2:#323338;
+  --cyan:#36b5c4;--cyan-50:#1c3033;--violet:#8287e6;--violet-50:#282940;
+  --green:#48a66e;--green-50:#223229;--amber:#e8ba3f;--amber-50:#34301e;
+  --red:#db5460;--red-50:#3a2327;--chrome-ink:#1c180c;
+  --shell-surface:#080809;--workspace-surface:#111113;--workspace-raised:#17181b;
+  --workspace-edge:#242427;--floating-surface:#1b1c20;--tooltip:#292a30;
+  --nav-selection:#191b1f;--schedule-fill:#6268d7;
+  --sh-2:0 4px 12px rgb(0 0 0 / .35);
+  --sh-3:0 14px 32px rgb(0 0 0 / .52);
+}

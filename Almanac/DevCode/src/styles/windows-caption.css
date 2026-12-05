@@ -1,0 +1,58 @@
+.windows-overlay .shell-topbar { position: relative; }
+
+.windows-caption {
+  position: absolute;
+  inset-inline-start: 10px;
+  inset-block: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  user-select: none;
+}
+
+.windows-caption button {
+  position: relative;
+  display: grid;
+  width: 18px;
+  height: 26px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  cursor: default;
+}
+
+.windows-caption button::before {
+  content: '';
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--caption-fill);
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 12%);
+}
+
+.windows-caption [data-window-action="close"] { --caption-fill: #ff5f57; }
+.windows-caption [data-window-action="minimize"] { --caption-fill: #febc2e; }
+.windows-caption [data-window-action="maximize"] { --caption-fill: #28c840; }
+
+.windows-caption svg {
+  z-index: 1;
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: #242126;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  pointer-events: none;
+}
+.windows-caption:is(:hover, :focus-within) svg { opacity: .8; }
+.windows-caption button:active::before { filter: brightness(.85); }
+.windows-caption button:focus-visible { outline: 2px solid var(--accent-indigo-bright); outline-offset: -1px; }
+@media (forced-colors: active) {
+  .windows-caption button::before { background: ButtonFace; border: 1px solid ButtonText; }
+  .windows-caption svg { stroke: ButtonText; opacity: 1; }
+}
