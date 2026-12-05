@@ -13,7 +13,7 @@ Eng_Design 面向工程设计和个人项目。它把需求、方案、原型与
 
 ## 开始使用
 
-- [下载 Almanac V3.0](https://github.com/Cers-wy/Space-of-Work-and-Life/releases/tag/V3.0)：macOS Apple 芯片版和 Windows x64 便携版。Windows 包已构建，实机验证暂缓；macOS 包未经过 Apple 公证。
+- [下载 Almanac V3.0](https://github.com/Cers-wy/Eng_Design/releases/tag/V3.0)：macOS Apple 芯片版和 Windows x64 便携版。Windows 包已构建，实机验证暂缓；macOS 包未经过 Apple 公证。
 - [应用源码](Almanac/) · [开发与构建说明](Almanac/DevCode/README.md) · [V3.0 版本说明](Almanac/RELEASE-V3.0.md)。
 - 应用默认将数据保存在本机。若启用 Git 数据同步，请使用自己的私有仓库，不要把业务数据或访问令牌提交到本项目。
 
