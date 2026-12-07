@@ -1,8 +1,8 @@
 import DOMPurify from 'dompurify';
 import { call, chooseFiles, readInput } from '../core/api.js';
 import { attachmentEditor, fileType } from '../core/forms.js';
-import { button, confirmDelete, esc, field, openModal, select, today } from '../core/ui.js';
-import { choices, defaultStatus, priorities, stageFor, stages } from './model.js';
+import { button, confirmDelete, dialogButton, esc, field, openModal, select, today } from '../core/ui.js';
+import { choices, defaultStatus, nameOf, priorities, stageFor, stages } from './model.js';
 
 export const sanitizeDetails = html => DOMPurify.sanitize(html || '', {
   ALLOWED_TAGS: ['p', 'div', 'br', 'b', 'i', 'strong', 'em', 'u', 's', 'ul', 'ol', 'li', 'blockquote', 'a', 'img', 'span'],
@@ -201,7 +201,7 @@ function connectDependencySearch(form, key, options, selectedIds, signal) {
 
 export function deleteWork(store, record) {
   const requirement = record.kind === 'requirement';
-  const title = requirement ? (record.fields.version ? '删除需求' : '删除需求池记录') : '删除任务';
+  const title = requirement ? '删除需求' : '删除任务';
   const scope = requirement ? '及其附件和由它转换的任务' : '及其附件';
   confirmDelete(`确定删除「${record.fields.title}」${scope}？`, () => store.remove([record.id]), { title });
 }
@@ -219,11 +219,12 @@ export function editWork(store, { kind, record, status, start, direct = false, o
   const kindLabel = requirement ? '需求' : '任务';
   let details;
   const values = { priority: 'medium', owner: record ? '' : store.currentUser, status: status ?? (requirement ? '' : defaultStatus(store)), start, ...existing };
-  const project = select('项目', 'project', values.project, [['', '请选择'], ...projects], requirement ? 'required' : '');
+  const project = requirement && record && versioned ? field('项目','project-locked',nameOf(store,existing.project),'text','readonly') :
+    select('项目', 'project', values.project, [['', '请选择'], ...projects], requirement ? 'required' : '');
   const category = select('分类', 'category', values.category, [['', '无'], ...choices(store, 'category')]);
   const priority = select('优先级', 'priority', values.priority, priorities);
   const statusField = requirement && !versioned ? field('状态', 'pending-status', '待分配', 'text', 'readonly') :
-    select('状态', 'status', values.status, requirement ? stages : [['', '未分类'], ...statuses]);
+    select('状态', 'status', values.status, requirement ? [['','未开始'],...stages] : [['', '未分类'], ...statuses]);
   const dates = `${field('开始日期', 'start', values.start, 'date')}
     ${field('结束日期', 'end', values.end, 'date', `min="${esc(values.start)}"`)}`;
   const modal = openModal(`${record ? '编辑' : '新建'}${kindLabel}`, `
@@ -233,7 +234,7 @@ export function editWork(store, { kind, record, status, start, direct = false, o
       ${field('提出人', 'proposer', values.proposer)}${field('来源', 'origin', values.origin)}
       ${dates}
       ${record ? field('参与人', 'participants', values.participants) : ''}
-      ${versioned ? field('版本 / 迭代', 'version', values.version, 'text', 'required maxlength="50"') : ''}
+      ${versioned ? field('版本 / 迭代', 'version', values.version, 'text', record?'readonly':'required maxlength="50"') : ''}
     </div>` : `<div class="form-grid">${project}${priority}${category}${statusField}</div>
     <div class="form-grid">${dates}${field('负责人', 'owner', values.owner, 'text', 'maxlength="120"')}</div>`}
     ${hasLegacyTimes ? `<div class="form-grid">
@@ -265,10 +266,11 @@ export function editWork(store, { kind, record, status, start, direct = false, o
         close();
         deleteWork(store, record);
       } else if (action === 'convert') {
+        const origin = store.requestedScope;
         const id = converted?.id || await call('convert_requirement', { id: record.id });
-        await store.load();
+        await store.loadIfActive(origin);
         close();
-        onOpen(id);
+        if (store.requestedScope === origin) onOpen(id);
       } else if (action.startsWith('related:')) {
         close();
         onOpen(action.slice(8));
@@ -283,6 +285,7 @@ export function editWork(store, { kind, record, status, start, direct = false, o
       if (hasLegacyTimes) keys.push('startTime', 'endTime');
       if (versioned) keys.push('version');
       const fields = { ...existing, ...Object.fromEntries(keys.map(key => [key, String(data.get(key) || '').trim()])) };
+      if(requirement&&record&&versioned){fields.project=existing.project;fields.version=existing.version;}
       fields.description = details.html;
       fields.dependencies = data.getAll('dependencies');
       fields.successors = data.getAll('successors');
@@ -305,8 +308,9 @@ export function editWork(store, { kind, record, status, start, direct = false, o
 
 export function assignIteration(store, record) {
   openModal('分配迭代', field('版本 / 迭代', 'version', record.fields.version, 'text', 'required maxlength="50"'), {
+    compact: true,
     closeLabel: '取消',
-    actions: button('submit-modal', '确认分配', 'check', { primary: true }),
+    actions: dialogButton('submit-modal', '确认', { primary: true }),
     async onSubmit(form, close) {
       const version = form.elements.version.value.trim();
       if (!version) throw new Error('请输入版本或迭代名称');

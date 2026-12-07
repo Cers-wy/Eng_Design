@@ -3,9 +3,13 @@
 mod app_icon;
 #[cfg(target_os = "windows")]
 mod app_icon_windows;
+#[cfg(any(target_os = "windows", test))]
+mod data_location;
+mod documents;
 mod git_sync;
 #[cfg(not(target_os = "windows"))]
 mod menu;
+mod prototype_capture;
 mod store;
 
 use serde_json::Value;
@@ -33,9 +37,9 @@ async fn access<T: Send + 'static>(
 }
 
 #[tauri::command]
-async fn snapshot(app: tauri::AppHandle) -> Result<Value> {
-    access(app, |store| {
-        let mut snapshot = store.snapshot()?;
+async fn snapshot(app: tauri::AppHandle, scope: String) -> Result<Value> {
+    access(app, move |store| {
+        let mut snapshot = store.snapshot_scope(&scope)?;
         let current_user = ["USER", "USERNAME", "LOGNAME"]
             .iter()
             .filter_map(|key| std::env::var(key).ok())
@@ -45,6 +49,16 @@ async fn snapshot(app: tauri::AppHandle) -> Result<Value> {
         Ok(snapshot)
     })
     .await
+}
+
+#[tauri::command]
+async fn get_record(app: tauri::AppHandle, id: String) -> Result<Value> {
+    access(app, move |store| store.workspace_record(&id)).await
+}
+
+#[tauri::command]
+async fn search_workspace_records(app: tauri::AppHandle, query: String) -> Result<Vec<Value>> {
+    access(app, move |store| store.search_workspace_records(&query)).await
 }
 
 #[tauri::command]
@@ -68,8 +82,12 @@ async fn convert_requirement(app: tauri::AppHandle, id: String) -> Result<String
 }
 
 #[tauri::command]
-async fn import_invoices(app: tauri::AppHandle, paths: Vec<PathBuf>) -> Result<Vec<String>> {
-    access(app, move |store| store.import_invoices(paths)).await
+async fn import_invoices(app: tauri::AppHandle, paths: Vec<PathBuf>) -> Result<Vec<Value>> {
+    access(app, move |store| {
+        let ids = store.import_invoices(paths)?;
+        ids.iter().map(|id| store.workspace_record(id)).collect()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -262,6 +280,21 @@ async fn export_file(app: tauri::AppHandle, request: tauri::ipc::Request<'_>) ->
     .await
 }
 
+fn open_local_folder(folder: &Path) -> Result<()> {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener)
+        .arg(folder)
+        .spawn()
+        .map_err(|_| "无法打开本地文件夹")?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn open_data_directory(app: tauri::AppHandle) -> Result<()> {
     access(app, |store| {
@@ -271,18 +304,7 @@ async fn open_data_directory(app: tauri::AppHandle) -> Result<()> {
             .ok_or("数据目录无效")?
             .canonicalize()
             .map_err(error)?;
-        let opener = if cfg!(target_os = "macos") {
-            "open"
-        } else if cfg!(target_os = "windows") {
-            "explorer"
-        } else {
-            "xdg-open"
-        };
-        std::process::Command::new(opener)
-            .arg(folder)
-            .spawn()
-            .map_err(|_| "无法打开本地数据库文件夹")?;
-        Ok(())
+        open_local_folder(&folder)
     })
     .await
 }
@@ -305,45 +327,120 @@ fn system_print(window: tauri::WebviewWindow) -> Result<()> {
     window.print().map_err(error)
 }
 
+#[cfg(target_os = "windows")]
+fn default_data_directory(app: &tauri::App) -> Result<PathBuf> {
+    // SystemRoot is normally a logical drive path (e.g. C:\Windows).
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let executable = std::env::current_exe().map_err(error)?;
+    let directory = data_location::windows_directory(&executable, &system_root)?;
+    let old_db = app
+        .path()
+        .app_data_dir()
+        .map_err(error)?
+        .join(data_location::DATABASE_NAME);
+    data_location::migrate_legacy(&old_db, &directory.join(data_location::DATABASE_NAME))?;
+    Ok(directory)
+}
+
+#[cfg(target_os = "windows")]
+fn show_data_location_error(message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let body: Vec<_> = message.encode_utf16().chain([0]).collect();
+    let title: Vec<_> = "Almanac 数据目录".encode_utf16().chain([0]).collect();
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            body.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
 fn main() {
     let app = tauri::Builder::default();
     #[cfg(not(target_os = "windows"))]
     let app = app.menu(menu::chinese);
-    app.plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            let directory = match std::env::var_os("ALMANAC_DATA_DIR") {
-                Some(path) => PathBuf::from(path),
-                None => app.path().app_data_dir()?,
-            };
-            app.manage(app_icon::AppIconFile(directory.join("custom-app-icon.rgba")));
-            app.manage(AppStore(Mutex::new(Store::open(
-                directory.join("almanac.sqlite"),
-            )?)));
-            Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
-            snapshot,
-            save_record,
-            move_schedule,
-            remove_records,
-            convert_requirement,
-            import_invoices,
-            save_recognition,
-            save_preference,
-            app_icon::load_app_icon,
-            app_icon::set_app_icon,
-            attachment_data,
-            recognize_invoice_image,
-            input_data,
-            fetch_json,
-            export_file,
-            open_data_directory,
-            configure_git,
-            git_sync,
-            system_print
-        ])
-        .run(tauri::generate_context!())
-        .expect("Almanac 无法启动");
+    app.on_menu_event(|app, event| {
+        if event.id() == "almanac-quit" {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.close();
+            }
+        }
+    })
+    .plugin(tauri_plugin_dialog::init())
+    .plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("context-menu")
+            .js_init_script_on_all_frames(
+                "window.addEventListener('contextmenu', event => event.preventDefault(), true);",
+            )
+            .build(),
+    )
+    .register_uri_scheme_protocol("almanac-preview", documents::serve_preview)
+    .manage(documents::Preview::default())
+    .setup(|app| {
+        let directory = match std::env::var_os("ALMANAC_DATA_DIR") {
+            Some(path) => PathBuf::from(path),
+            None => {
+                #[cfg(target_os = "windows")]
+                {
+                    default_data_directory(app).map_err(|message| {
+                        show_data_location_error(&message);
+                        message
+                    })?
+                }
+                #[cfg(not(target_os = "windows"))]
+                app.path().app_data_dir()?
+            }
+        };
+        app.manage(app_icon::AppIconFile(
+            directory.join("custom-app-icon.rgba"),
+        ));
+        app.manage(AppStore(Mutex::new(Store::open(
+            directory.join("almanac.sqlite"),
+        )?)));
+        Ok(())
+    })
+    .invoke_handler(tauri::generate_handler![
+        snapshot,
+        get_record,
+        search_workspace_records,
+        documents::list_documents,
+        documents::read_document,
+        documents::rename_document,
+        documents::delete_document,
+        documents::open_document_folder,
+        documents::load_document_source,
+        documents::load_document_image,
+        documents::document_image,
+        documents::prepare_document_prototype,
+        documents::open_document_prototype,
+        documents::release_document_prototype,
+        documents::save_document,
+        prototype_capture::capture_prototype,
+        save_record,
+        move_schedule,
+        remove_records,
+        convert_requirement,
+        import_invoices,
+        save_recognition,
+        save_preference,
+        app_icon::load_app_icon,
+        app_icon::set_app_icon,
+        attachment_data,
+        recognize_invoice_image,
+        input_data,
+        fetch_json,
+        export_file,
+        open_data_directory,
+        configure_git,
+        git_sync,
+        system_print
+    ])
+    .run(tauri::generate_context!())
+    .expect("Almanac 无法启动");
 }
 
 #[cfg(test)]

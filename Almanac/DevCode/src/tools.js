@@ -1,5 +1,5 @@
 import { call, native } from './core/api.js';
-import { button, esc, field, icon, openModal, problemText, say } from './core/ui.js';
+import { button, dialogButton, esc, field, icon, openModal, problemText, say } from './core/ui.js';
 import { formatJson } from './work/json-format.js';
 import { captureToolCards, animateToolEntry } from './tool-entry-motion.js';
 
@@ -39,6 +39,10 @@ function renderJsonTool(hasShellHistory) {
   `;
 }
 
+// Keep document editing unrestricted, but bound the strings retained in JSON history.
+const JSON_HISTORY_LIMIT = 20;
+const JSON_HISTORY_MAX_CHARS = 2 * 1024 * 1024;
+
 export function toolsWorkspace(redraw, { navigateTool } = {}) {
   const recent = [];
   const isMac = navigator.platform.includes('Mac');
@@ -47,9 +51,22 @@ export function toolsWorkspace(redraw, { navigateTool } = {}) {
   let cancelToolEntry;
   let editor;
   let editorModule;
+  let savedEditor;
   let mounting;
   let status;
+  let editorGeneration = 0;
   let notice = { message: shortcut, error: false };
+
+  function suspendEditor() {
+    editorGeneration++;
+    status = undefined;
+    if (!editor) return;
+    // Retain the draft, undo stack, folds and scroll without retaining the live
+    // EditorView, its detached DOM, observers or font/layout measurement tasks.
+    savedEditor = { state: editor.state, scrollTo: editor.scrollSnapshot() };
+    editor.destroy();
+    editor = undefined;
+  }
 
   function feedback(message, error = false) {
     notice = { message, error };
@@ -63,11 +80,18 @@ export function toolsWorkspace(redraw, { navigateTool } = {}) {
     if (text !== editor.state.doc.toString()) {
       editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: text }, selection: { anchor: 0 }, scrollIntoView: true });
     }
-    if (remember) {
+    if (remember && text.length <= JSON_HISTORY_MAX_CHARS) {
       const found = recent.findIndex(entry => entry.text === text);
       if (found !== -1) recent.splice(found, 1);
       recent.unshift({ text, date: new Date() });
-      if (recent.length > 20) recent.pop();
+      let chars = 0;
+      for (let index = 0; index < recent.length; index++) {
+        chars += recent[index].text.length;
+        if (index >= JSON_HISTORY_LIMIT || chars > JSON_HISTORY_MAX_CHARS) {
+          recent.splice(index);
+          break;
+        }
+      }
     }
     feedback(message);
   }
@@ -98,7 +122,8 @@ export function toolsWorkspace(redraw, { navigateTool } = {}) {
         <code>${esc(text.slice(0, 240))}</code><time>${esc(date.toLocaleString())}</time></button>`).join('')}</div>` :
       '<p class="muted">暂无历史记录</p>', {
       origin,
-      actions: recent.length ? button('clear-json-history', '清空历史', 'trash', { plain: true }) : '',
+      closeLabel: '关闭',
+      actions: recent.length ? dialogButton('clear-json-history', '清空历史', { danger: true }) : '',
       onAction(key, _form, close) {
         if (key === 'clear-json-history') recent.length = 0;
         else if (key.startsWith('use-json:')) {
@@ -114,26 +139,31 @@ export function toolsWorkspace(redraw, { navigateTool } = {}) {
   function importUrl(origin) {
     const modal = openModal('从 URL 导入 JSON', field('JSON 地址', 'url', '', 'url', 'required autofocus placeholder="https://…"'), {
       origin,
+      compact: true,
       closeLabel: '取消',
-      actions: button('submit-modal', '导入', 'upload', { quiet: true }),
+      actions: dialogButton('submit-modal', '导入', { primary: true }),
       async onSubmit(form, close) {
         const url = new URL(form.elements.url.value.trim());
         if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
           throw new Error('请输入不带用户名或密码的 HTTP 或 HTTPS 地址');
         }
+        const generation = editorGeneration;
         modal.status('正在读取 JSON…');
         try {
           let data;
-          if (native) data = new Uint8Array(await call('fetch_json', { url: url.href }));
+          if (native) data = await call('fetch_json', { url: url.href });
           else {
-            const response = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(20000) });
+            const signal = AbortSignal.any([modal.signal, AbortSignal.timeout(20000)]);
+            const response = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal });
             if (!response.ok) throw new Error('URL 返回 HTTP ' + response.status);
             data = await response.arrayBuffer();
           }
-          const text = decodeJson(data);
+          if (modal.signal.aborted || generation !== editorGeneration || !editor) return;
+          const text = decodeJson(native ? new Uint8Array(data) : data);
           setText(formatJson(text), '已从 URL 导入 JSON');
           close();
         } catch (error) {
+          if (modal.signal.aborted || generation !== editorGeneration) return;
           if (error instanceof TypeError) throw new Error('无法读取 URL，请检查地址与网络连接');
           if (error.name === 'TimeoutError') throw new Error('URL 请求超时，请重试');
           throw error;
@@ -149,6 +179,8 @@ export function toolsWorkspace(redraw, { navigateTool } = {}) {
       const next = catalog.some(tool => tool.key === key) ? key : undefined;
       if (next === selectedTool) return;
       cancelToolEntry?.();
+      cancelToolEntry = undefined;
+      suspendEditor();
       selectedTool = next;
     },
     render() {
@@ -175,8 +207,9 @@ export function toolsWorkspace(redraw, { navigateTool } = {}) {
         if (!host.isConnected) return;
         if (!editor) {
           editor = editorModule.createJsonEditor({
-            host, isMac, formatEditor, onChange: () => feedback(shortcut, false),
+            host, isMac, formatEditor, onChange: () => feedback(shortcut, false), saved: savedEditor,
           });
+          savedEditor = undefined;
         } else if (editor.dom.parentNode !== host) {
           host.append(editor.dom);
           editor.requestMeasure();
@@ -202,12 +235,16 @@ export function toolsWorkspace(redraw, { navigateTool } = {}) {
         const file = input.files[0];
         input.value = '';
         if (!file) return;
+        if (!editor) return;
+        const generation = editorGeneration;
         const before = editor.state.doc;
         try {
-          const text = decodeJson(await file.arrayBuffer());
-          if (input.isConnected && editor.state.doc === before) setText(formatJson(text), '已导入 ' + file.name);
+          const data = await file.arrayBuffer();
+          if (input.isConnected && generation === editorGeneration && editor?.state.doc === before) {
+            setText(formatJson(decodeJson(data)), '已导入 ' + file.name);
+          }
         } catch (error) {
-          if (input.isConnected) feedback(problemText(error), true);
+          if (input.isConnected && generation === editorGeneration && editor) feedback(problemText(error), true);
         }
       });
     },
@@ -219,6 +256,7 @@ export function toolsWorkspace(redraw, { navigateTool } = {}) {
           const cards = selectedTool ? [] : captureToolCards(root);
           if (navigateTool) navigateTool(value);
           else {
+            suspendEditor();
             selectedTool = value;
             redraw();
           }
@@ -237,6 +275,7 @@ export function toolsWorkspace(redraw, { navigateTool } = {}) {
         cancelToolEntry?.();
         const doc = origin.ownerDocument;
         const previous = selectedTool;
+        suspendEditor();
         selectedTool = undefined;
         redraw();
         [...doc.querySelectorAll('.tool-catalog .tool-card')].find(card => card.dataset.action === 'tool-open:' + previous)?.focus();

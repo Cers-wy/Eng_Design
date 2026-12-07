@@ -235,7 +235,7 @@ tbody tr:hover td { background: var(--surface); }
 .workspace-search-result :is(svg, small) { color: var(--ink-3); }
 .section-note { padding: 16px; }
 #toast {
-  position: fixed; right: 20px; bottom: 16px; z-index: 5; background: var(--tooltip, #262443); color: white;
+  position: fixed; right: 20px; bottom: 16px; z-index: 5; background: var(--tooltip, #262443); color: var(--tooltip-text, white);
   padding: 9px 14px; border-radius: 8px; box-shadow: var(--sh-3); max-width: calc(100vw - 40px); overflow-wrap: anywhere;
 }
 dialog {
@@ -244,7 +244,7 @@ dialog {
 }
 dialog.wide { width: min(1160px, calc(100vw - 32px)); }
 dialog.compact { width: min(420px, calc(100vw - 32px)); }
-dialog::backdrop { background: rgba(8, 9, 18, .54); }
+dialog::backdrop { background: var(--dialog-scrim, rgba(8, 9, 18, .54)); }
 dialog form { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); }
 .modal-head { flex: none; padding: 16px 24px 8px; }
 .modal-head h2:focus { outline: none; }
@@ -252,7 +252,7 @@ dialog form { display: flex; flex-direction: column; max-height: calc(100dvh - 3
 .modal-body > p { overflow-wrap: anywhere; }
 .modal-foot { flex: none; display: flex; justify-content: flex-end; padding: 12px 24px 16px; }
 .modal-foot .actions { --icon-button: 32px; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
-.modal-foot button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.modal-foot button:focus-visible { outline: none; }
 .modal-error { flex: 0 1 auto; max-height: 20dvh; overflow: auto; padding: 8px 16px; background: var(--red-50); }
 .modal-status { flex: none; padding: 4px 24px; color: var(--green); }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }

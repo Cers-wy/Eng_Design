@@ -134,6 +134,13 @@ export function connectGantt(timeline, saving, move) {
     frame = requestAnimationFrame(scrollAtEdge);
   }
 
+  timeline.addEventListener('keydown', event => {
+    if (event.target !== timeline || !['ArrowLeft','ArrowRight'].includes(event.key)) return;
+    const next = timeline.scrollLeft + (event.key==='ArrowRight'?1:-1)*(event.shiftKey?190:38);
+    timeline.scrollLeft=next;
+    event.preventDefault();
+  }, options);
+
   timeline.addEventListener('pointerdown', event => {
     const bar = event.target.closest('.gantt-bar');
     if (!bar || drag || saving() || event.button !== 0 || !event.isPrimary) return;

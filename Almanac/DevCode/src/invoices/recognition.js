@@ -29,9 +29,12 @@ async function readTextLayer(id, signal) {
     for (let i = 1; i <= Math.min(4, pdf.numPages); i++) {
       signal.throwIfAborted();
       const page = await pdf.getPage(i);
-      const content = await page.getTextContent();
-      pages.push(parseInvoicePage(content.items));
-      page.cleanup();
+      try {
+        const content = await page.getTextContent();
+        pages.push(parseInvoicePage(content.items));
+      } finally {
+        page.cleanup();
+      }
       if (completeTicket(pages.at(-1))) break;
     }
     return pages;
@@ -122,13 +125,19 @@ export function recognitionQueue(store, onProgress) {
       const failures = [];
       const processor = async limit => {
         while (!signal.aborted && cursor < limit) {
-          const record = pending[cursor++];
-          let result;
-          try { result = await recognize(record, signal); }
-          catch (error) { result = { ocr: '失败', recognition: problemText(error) }; }
-          if (signal.aborted) return;
-          try { await call('save_recognition', { id: record.id, before: record.fields, result }); }
-          catch (error) { failures.push(problemText(error)); }
+          const index = cursor++;
+          const record = pending[index];
+          try {
+            let result;
+            try { result = await recognize(record, signal); }
+            catch (error) { result = { ocr: '失败', recognition: problemText(error) }; }
+            if (signal.aborted) return;
+            try { await call('save_recognition', { id: record.id, before: record.fields, result }); }
+            catch (error) { failures.push(problemText(error)); }
+          } finally {
+            // The write is settled (or cancelled). Keep only progress, not the processed record.
+            pending[index] = undefined;
+          }
           active.done++;
           onProgress();
         }
@@ -139,10 +148,12 @@ export function recognitionQueue(store, onProgress) {
             const limit = Math.min(cursor + batchSize, pending.length);
             await Promise.all(Array.from({ length: 2 }, () => processor(limit)));
           }
-          await store.load();
+          await store.loadIfActive('invoices');
         } while (!signal.aborted && cursor < pending.length);
         if (failures.length) throw new Error(failures.join('；'));
       } finally {
+        pending.length = 0;
+        active.known.clear();
         active = undefined;
         onProgress();
       }

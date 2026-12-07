@@ -1,6 +1,6 @@
 use tauri::{
     menu::{
-        AboutMetadata, Menu, PredefinedMenuItem as Item, Submenu, HELP_SUBMENU_ID,
+        AboutMetadata, Menu, MenuItem, PredefinedMenuItem as Item, Submenu, HELP_SUBMENU_ID,
         WINDOW_SUBMENU_ID,
     },
     AppHandle, Runtime,
@@ -35,7 +35,13 @@ pub fn chinese<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
             &Item::hide_others(app, Some("隐藏其他应用"))?,
             &Item::show_all(app, Some("显示全部"))?,
             &Item::separator(app)?,
-            &Item::quit(app, Some("退出 Almanac"))?,
+            &MenuItem::with_id(
+                app,
+                "almanac-quit",
+                "退出 Almanac",
+                true,
+                Some("CmdOrCtrl+Q"),
+            )?,
         ],
     )?;
     #[cfg(any(target_os = "macos", target_os = "windows"))]

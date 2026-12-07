@@ -11,20 +11,20 @@ const groups = [
   ['data', '数据管理', 'database', '本地数据库、同步与恢复'],
   ['about', '关于 Almanac', 'about', '软件介绍、作者和版本信息'],
 ];
-const version = `V${__ALMANAC_VERSION__.replace(/^(\d+\.\d+)\.0$/, '$1')}`;
+const version = __ALMANAC_VERSION__;
 const buildTime = __ALMANAC_BUILD_TIME__;
 const localTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(buildTime));
 const line = (label, description, value) => `<div class="setting-line"><div><b>${label}</b>${description ? '<p>'+description+'</p>' : ''}</div><div>${value}</div></div>`;
 
 function aboutDetails() {
   return line('软件介绍', 'Almanac 是一个本地优先的个人工作台，可统一管理任务、需求和发票，并提供 JSON 格式化等实用工具。', '') +
-    line('作者', '', 'Cers') + line('版本', '', esc(version)) +
+    line('作者', '', 'Cers') + line('版本', '', '本地开发版 ' + esc(version)) +
     line('版本时间', '', `<time datetime="${esc(buildTime)}">${esc(localTime)}</time>`);
 }
 
 export const about = () => openModal('关于 Almanac', aboutDetails(), { compact: true });
 
-export function settingsWorkspace(store, redraw) {
+export function settingsWorkspace(store, redraw, onRestore = () => {}) {
   let group = 'all';
   const appIcon = appearanceIcon();
   void appIcon.load();
@@ -153,7 +153,8 @@ export function settingsWorkspace(store, redraw) {
       try {
         await call('configure_git', { remote: url.href, token: token.value.trim() });
         token.value = '';
-        await store.load();
+        setStatus('');
+        await store.loadIfActive('settings');
         say('已保存仓库配置');
         if (!form.isConnected) root.querySelector('[data-git-config] button[type="submit"]')?.focus();
       } catch (error) {
@@ -167,14 +168,37 @@ export function settingsWorkspace(store, redraw) {
     updateActions();
   }
 
-  return {
-    connect, refreshThemeSwitch,
-    render() {
+  let mountedRemote;
+  function mount(canvas) {
+    let shell = canvas.querySelector(':scope > [data-settings-workspace]');
+    if (!shell) {
+      shell = document.createElement('div');
+      shell.className = 'slot-page settings-page-shell';
+      shell.dataset.settingsWorkspace = '';
+      shell.innerHTML = `<div class="settings-layout"><nav aria-label="偏好设置" class="settings-nav"><h2>偏好设置</h2>
+        ${groups.map(([id, name, glyph]) => `<button type="button" data-action="settings-group:${id}">${icon(glyph)}${name}</button>`).join('')}</nav>
+        <section class="settings-content"></section></div>`;
+      canvas.replaceChildren(shell);
+    }
+    const content = shell.querySelector('.settings-content');
+    const remote = store.preferences.gitRemote || '';
+    if (content.dataset.settingsGroup !== group || (group === 'data' && mountedRemote !== remote)) {
       const label = groups.find(([id]) => id === group)[1];
-      return `<div class="settings-layout"><nav aria-label="偏好设置" class="settings-nav"><h2>偏好设置</h2>
-        ${groups.map(([id, name, glyph]) => `<button type="button" class="${id === group ? 'active' : ''}" data-action="settings-group:${id}" ${id === group ? 'aria-current="page"' : ''}>${icon(glyph)}${name}</button>`).join('')}</nav>
-        <section class="settings-content" data-settings-group="${group}">${head(label)}${group === 'all' ? renderIndex() : `<div class="panel">${renderGroup()}</div>`}</section></div>`;
-    },
+      for (const item of shell.querySelectorAll('.settings-nav button')) {
+        const active = item.dataset.action === 'settings-group:' + group;
+        item.classList.toggle('active', active);
+        if (active) item.setAttribute('aria-current', 'page');
+        else item.removeAttribute('aria-current');
+      }
+      content.dataset.settingsGroup = group;
+      content.innerHTML = head(label) + (group === 'all' ? renderIndex() : `<div class="panel">${renderGroup()}</div>`);
+      mountedRemote = remote;
+      connect(content);
+    } else if (group === 'appearance') refreshThemeSwitch(content);
+  }
+
+  return {
+    mount, refreshThemeSwitch,
     async action(key, value, origin, { refresh = true } = {}) {
       if (key === 'settings-group' && groups.some(([id]) => id === value)) {
         if (group === value) return;
@@ -201,7 +225,8 @@ export function settingsWorkspace(store, redraw) {
         try {
           await call('git_sync', { restore });
           applied = true;
-          await store.load();
+          if (restore) onRestore();
+          await store.loadIfActive('settings');
           gitOperation.message = '';
           say(restore ? '已从云端恢复数据和附件' : '已同步数据和附件');
         } catch (error) {

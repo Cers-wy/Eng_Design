@@ -43,7 +43,7 @@ node --test test/*.test.js
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-Git 同步由用户在设置中主动执行，写入所配置的私有 Git 仓库的 `main` 分支，快照路径为 `almanac/almanac.sqlite`，含附件。仓库地址保存在本机配置里；Token 存在 macOS 钥匙串或 Windows 凭据管理器，不进入数据库或快照。需要系统可用的 Git。远端有更新时不会覆盖；恢复前自动保留本机快照。单个快照上限 95 MB。
+Git 同步由用户在设置中主动执行，写入所配置的私有 Git 仓库的 `main` 分支，快照路径为 `almanac/almanac.sqlite`，含附件。仓库地址保存在本机偏好里；Token 以明文 JSON 存在数据目录（与 `almanac.sqlite` 同级）的本地配置文件 `git-credentials.json`，只保留当前仓库的一条，不使用 macOS 钥匙串或 Windows 凭据管理器，也不进入数据库、快照或安装包。macOS 上文件权限为 600；Windows 便携版位于软件目录的 `data\git-credentials.json`，复制或分享 data 目录时请先删除该文件。旧版存在钥匙串／凭据管理器中的 Token 不再读取，升级后需在数据管理中重新填写一次。需要系统可用的 Git。远端有更新时不会覆盖；恢复前自动保留本机快照。单个快照上限 95 MB。
 
 ## 本地打包
 
@@ -51,3 +51,14 @@ Git 同步由用户在设置中主动执行，写入所配置的私有 Git 仓�
 
 - macOS：`npm run tauri -- build --bundles app,dmg`。调试或临时本地签名不是 Developer ID 签名/公证。
 - Windows：需要 MSVC C++ 工具、Windows SDK、Rust 原生目标和 WebView2。x64 用 `npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis`；ARM64 可用 `aarch64-pc-windows-msvc`。在目标系统验证安装、运行及升级后再发布。
+
+## 软件要求与发布验收
+
+- [软件要求](../软件要求.md)：全局必须规则、原生窗口拖动和双平台门槛。
+- [开发需求文档](../开发需求文档.md)：模块功能、数据边界、业务关系和验收口径。
+- [UI 与交互规范](../UI与交互规范.md)：按钮、卡片、列表、甘特图、筛选、导航、菜单、滚动条、主题和响应布局。
+- [反馈追溯与交付验收](../qa/Almanac-反馈追溯与交付验收.md)：历史索引、冲突处理、当前证据和发布检查。
+
+### 文档编辑
+
+默认进入可编辑 Markdown 预览。直接输入 Markdown 语法即可就地排版，也可编辑已排版的正文。标题栏的模式按钮在可编辑预览与 Markdown 源码之间切换，两种视图共用草稿。关联原型从文档更多操作中打开。

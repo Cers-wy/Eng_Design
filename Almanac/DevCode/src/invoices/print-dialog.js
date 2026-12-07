@@ -1,6 +1,6 @@
 import { releaseCanvas, replacePreview } from './preview.js';
 import { call, chooseFiles, extension, fileName, invoiceExtensions, native, readAttachment, readInput, saveBytes } from '../core/api.js';
-import { button, checkbox, empty, esc, field, icon, openModal, problemText, select, validateControl } from '../core/ui.js';
+import { button, checkbox, dialogButton, empty, esc, field, icon, openModal, problemText, select, validateControl } from '../core/ui.js';
 import { defaultLayout } from './layout.js';
 
 const storedFile = file => ({ ...file, read: () => readAttachment(file.id) });
@@ -66,8 +66,9 @@ export function openPrint(records = []) {
     <div>${settingFields(settings)}</div>
   </div>`, {
     wide: true,
-    actions: button('save-pdf', '保存合并 PDF', 'download', { disabled: true }) +
-      button('system-print', '系统打印', 'print', { disabled: true, primary: true }),
+    closeLabel: '关闭',
+    actions: dialogButton('save-pdf', '保存合并 PDF', { disabled: true }) +
+      dialogButton('system-print', '系统打印', { disabled: true, primary: true }),
     onClose() {
       controller?.abort();
       clearTimeout(timer);

@@ -49,6 +49,33 @@ fn requirement_conversion_is_idempotent_and_cascades_with_files() {
 }
 
 #[test]
+fn moving_a_requirement_between_pool_and_version_preserves_linked_task() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path().join("test.sqlite")).unwrap();
+    let project = create(&mut store, "project", json!({"title":"示例项目"}));
+    let requirement = create(&mut store, "requirement", json!({
+        "title":"端到端需求","project":project,"version":"V1.0","status":"review"
+    }));
+    let task = store.convert(&requirement).unwrap();
+    for version in ["", "V2.0"] {
+        store.save(Save{
+            id:Some(requirement.clone()), kind:"requirement".into(), fields:json!({
+                "title":"端到端需求","project":project,"version":version,"status":"review"
+            }),added_files:vec![],removed_files:vec![],
+        }).unwrap();
+        let snapshot=store.snapshot().unwrap();
+        let records=snapshot["records"].as_array().unwrap();
+        let related: Vec<_> = records.iter().filter(|row| row["source"]==requirement).collect();
+        assert_eq!(related.len(),1);
+        assert_eq!(related[0]["id"],task);
+        let saved=records.iter().find(|row| row["id"]==requirement).unwrap();
+        assert_eq!(saved["fields"]["version"],version);
+        assert_eq!(saved["fields"]["status"],"review");
+    }
+    assert_eq!(store.convert(&requirement).unwrap(),task);
+}
+
+#[test]
 fn rejects_cycle_and_batch_import_rolls_back_on_bad_input() {
     let tmp = tempfile::tempdir().unwrap();
     let mut store = Store::open(tmp.path().join("test.sqlite")).unwrap();
@@ -288,7 +315,11 @@ fn recognition_clears_a_duplicated_seller_tax_only_if_buyer_tax_has_not_changed(
         if changed {
             fields["buyerTax"] = json!("913100000000000001");
         }
-        let path = tmp.path().join(if changed { "edited.pdf" } else { "duplicate.pdf" });
+        let path = tmp.path().join(if changed {
+            "edited.pdf"
+        } else {
+            "duplicate.pdf"
+        });
         std::fs::write(&path, b"%PDF-1.7\n synthetic").unwrap();
         let id = store.import_invoices(vec![path]).unwrap().remove(0);
         store
@@ -300,12 +331,109 @@ fn recognition_clears_a_duplicated_seller_tax_only_if_buyer_tax_has_not_changed(
                 removed_files: vec![],
             })
             .unwrap();
-        store.recognize(&id, before.clone(), corrected.clone()).unwrap();
+        store
+            .recognize(&id, before.clone(), corrected.clone())
+            .unwrap();
         let snapshot = store.snapshot().unwrap();
-        let record = snapshot["records"].as_array().unwrap().iter()
-            .find(|record| record["id"] == id).unwrap();
+        let record = snapshot["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["id"] == id)
+            .unwrap();
         assert_eq!(record["fields"]["buyer"], "示例");
-        assert_eq!(record["fields"]["buyerTax"], if changed { "913100000000000001" } else { "" });
+        assert_eq!(
+            record["fields"]["buyerTax"],
+            if changed { "913100000000000001" } else { "" }
+        );
         assert_eq!(record["fields"]["sellerTax"], "914400000000000002");
     }
+}
+
+
+#[test]
+fn workspace_snapshot_is_bounded_by_route() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path().join("scoped.sqlite")).unwrap();
+    let project = create(&mut store, "project", json!({"title":"scope project"}));
+    create(&mut store, "task", json!({"title":"scope task"}));
+    create(&mut store, "requirement", json!({"title":"scope requirement","project":project}));
+    store.db.execute("INSERT INTO records(id,kind,payload) VALUES(?1,'invoice',?2)",
+        ["synthetic-invoice", &json!({"title":"hidden invoice details","cents":10100,"direction":"销项","ocr":"已识别"}).to_string()]
+    ).unwrap();
+    let kinds = |scope| {
+        let snap = store.snapshot_scope(scope).unwrap();
+        snap["records"].as_array().unwrap().iter()
+            .filter(|row| !matches!(row["kind"].as_str(),Some("status"|"category")))
+            .map(|row| row["kind"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let home=store.snapshot_scope("home").unwrap();
+    assert!(kinds("home").is_empty());
+    assert_eq!(home["overview"]["recognizedInvoices"],1);
+    assert_eq!(home["overview"]["outInvoiceCents"],10100);
+    assert!(!home.to_string().contains("hidden invoice details"));
+    assert_eq!(home["overview"]["recentTasks"].as_array().unwrap().len(),1);
+    assert!(kinds("settings").is_empty());
+    assert_eq!(kinds("tasks"), ["project", "task"]);
+    assert_eq!(kinds("task-calendar"), ["project", "task"]);
+    assert_eq!(kinds("invoices"), ["invoice"]);
+    assert_eq!(kinds("requirements"), ["project","requirement"]);
+    assert!(store.search_workspace_records("  ").unwrap().is_empty());
+    let hits = store.search_workspace_records("invoice details").unwrap();
+    assert_eq!(hits.len(),1);
+    assert_eq!(hits[0]["kind"],"invoice");
+    assert!(hits[0]["fields"]["cents"].is_null());
+    assert_eq!(kinds("documents"), ["project"]);
+    assert!(store.snapshot_scope("all").is_err());
+
+    // Slim description projection & req-pool filtering
+    let long_desc = "长描述内容".repeat(60); // 300 chars > 160
+    let rich_task = create(&mut store, "task", json!({"title":"rich task","status":"todo","description":long_desc}));
+    let assigned_req = create(&mut store, "requirement", json!({"title":"assigned req","project":project,"version":"V1"}));
+    let pool_snap = store.snapshot_scope("req-pool").unwrap();
+    assert!(pool_snap["records"].as_array().unwrap().iter().all(|r| r["id"] != assigned_req));
+    let task_snap = store.snapshot_scope("tasks").unwrap();
+    let slim = task_snap["records"].as_array().unwrap().iter().find(|r| r["id"] == rich_task).unwrap();
+    assert_eq!(slim["fields"]["_slimDescription"], true);
+    assert!(slim["fields"]["description"].as_str().unwrap().chars().count() <= 160);
+    // Partial save using slim fields preserves the full description in SQLite.
+    let mut updated = slim["fields"].clone();
+    updated["status"] = json!("doing");
+    store.save(Save { id: Some(rich_task.clone()), kind: "task".into(), fields: updated, added_files: vec![], removed_files: vec![] }).unwrap();
+    let full = store.workspace_record(&rich_task).unwrap();
+    assert_eq!(full["fields"]["status"], "doing");
+    assert_eq!(full["fields"]["description"], long_desc);
+    assert!(full["fields"].get("_slimDescription").is_none());
+}
+
+#[test]
+fn scoped_snapshot_keeps_attachment_order_and_scope() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = Store::open(folder.path().join("attachments.sqlite")).unwrap();
+    let task = create(&mut store, "task", json!({"title":"only task"}));
+    let project = create(&mut store, "project", json!({"title":"attachment test project"}));
+    let demand = create(&mut store, "requirement", json!({"title":"only requirement","project":project}));
+    for (id, owner, name, original, body) in [
+        ("test-other", demand.as_str(), "other.txt", 0, b"irrelevant".as_slice()),
+        ("test-a", task.as_str(), "first.txt", 0, b"abc".as_slice()),
+        ("test-b", task.as_str(), "original.txt", 1, b"original".as_slice()),
+        ("test-c", task.as_str(), "second.txt", 0, b"12".as_slice()),
+    ] {
+        store.db.execute(
+            "INSERT INTO files(id,owner,name,original,data) VALUES(?1,?2,?3,?4,?5)",
+            rusqlite::params![id, owner, name, original, body],
+        ).unwrap();
+    }
+    let tasks = store.snapshot_scope("tasks").unwrap();
+    let record = tasks["records"].as_array().unwrap().iter().find(|r| r["id"] == task).unwrap();
+    let files = record["files"].as_array().unwrap();
+    let names: Vec<_> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["original.txt", "first.txt", "second.txt"]);
+    assert_eq!(files[0]["size"], 8);
+    assert!(files.iter().all(|f| f.get("data").is_none()));
+    assert!(!tasks.to_string().contains("other.txt"));
+    let reqs = store.snapshot_scope("requirements").unwrap().to_string();
+    assert!(reqs.contains("other.txt"));
+    assert!(!reqs.contains("first.txt"));
+    assert!(!store.snapshot_scope("home").unwrap().to_string().contains("other.txt"));
 }

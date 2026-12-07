@@ -1,0 +1,29 @@
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+:is(input, textarea, [contenteditable]:not([contenteditable="false"]), .document-markdown, .invoice-cell-text) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* These rules take precedence over each component's former button rings. */
+:is(button, [role="button"], summary) {
+  border-color: transparent !important;
+  outline: 0 !important;
+  box-shadow: none !important;
+}
+
+:is(button, [role="button"], summary):focus-visible:not(:disabled) {
+  background-color: color-mix(in srgb, var(--accent-indigo-bright) 34%, var(--bg-elevated)) !important;
+  color: var(--text-bright) !important;
+}
+
+@media (forced-colors: active) {
+  :is(button, [role="button"], summary):focus-visible:not(:disabled) {
+    forced-color-adjust: none;
+    background-color: Highlight !important;
+    color: HighlightText !important;
+  }
+}

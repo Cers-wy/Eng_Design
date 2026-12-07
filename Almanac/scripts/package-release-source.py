@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = """
 .gitignore
 index/app.js index/index.html index/styles.css
-scripts/package-release-source.py scripts/Start-Almanac.cmd scripts/Windows-Portable-README.txt RELEASE-V3.0.md
+scripts/package-release-source.py
 DevCode/.gitignore DevCode/README.md DevCode/index.html DevCode/package.json DevCode/package-lock.json DevCode/vite.config.js
 DevCode/src-tauri/Cargo.toml DevCode/src-tauri/Cargo.lock DevCode/src-tauri/build.rs DevCode/src-tauri/Info.plist
 DevCode/src-tauri/tauri.conf.json DevCode/src-tauri/tauri.macos.conf.json DevCode/src-tauri/tauri.windows.conf.json
@@ -20,11 +20,19 @@ DIRS = (
     "DevCode/src-tauri/icons", "DevCode/src-tauri/capabilities", "DevCode/src-tauri/locales",
 )
 EXTENSIONS = {".css", ".icns", ".ico", ".js", ".json", ".m", ".png", ".rs", ".strings", ".svg", ".txt", ".woff2"}
-TEXT_EXTENSIONS = {".css", ".js", ".json", ".m", ".rs", ".strings", ".svg", ".txt", ".cmd", ".md", ".html", ".toml", ".lock", ".plist", ".py"}
+TEXT_EXTENSIONS = {".css", ".js", ".json", ".m", ".rs", ".strings", ".svg", ".txt", ".md", ".html", ".toml", ".lock", ".plist", ".py"}
 SENSITIVE = re.compile(
     r"(?:gh[pousr]_[A-Za-z0-9_]{25,}|github_pat_[A-Za-z0-9_]{25,}|"
     r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|https?://[^\s/@]+:[^\s/@]+@)"
 )
+
+# Disallow known synthetic-only instrumentation in the shipping source.
+# The scanner file itself is exempt from this marker check.
+DIAGNOSTIC = re.compile(
+    r"qaScopeReads|__qaRouteLifecycle|__qaResources|__testAttachmentLifecycle|__nativeQAScenario|__almanac_(?:memory_qa|route_qa)|"
+    r"\bqa_(?:webview_counter|memory_report|native_memory)\b|\bALMANAC_NATIVE_QA\b"
+)
+DIAGNOSTIC_FILES = {"memory-qa.js", "qa-native-memory.js", "qa_native_memory.rs", "module-scope-qa.js"}
 
 def sources():
     paths = {ROOT / name for name in FILES}
@@ -46,6 +54,8 @@ def main():
         name = path.relative_to(ROOT).as_posix()
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"Missing or unsafe source entry: {name}")
+        if path.name == "git-credentials.json":
+            raise ValueError(f"Local Git token file must never be packaged: {name}")
         data = path.read_bytes()
         # Check actual content as well as filenames. Print paths only, never the matching values.
         scan = data.decode("utf-8") if path.suffix in TEXT_EXTENSIONS else ""
@@ -53,6 +63,10 @@ def main():
             scan = scan.replace('"https://' + 'name:secret@' + 'example.org/repo"', '"synthetic validation case"')
         if data.startswith(b"SQLite format 3\x00") or SENSITIVE.search(scan):
             raise ValueError(f"Sensitive material detected: {name}")
+        if name != "scripts/package-release-source.py" and (
+            path.name in DIAGNOSTIC_FILES or DIAGNOSTIC.search(scan)
+        ):
+            raise ValueError(f"Synthetic-only diagnostics detected: {name}")
         entries[name] = data
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:

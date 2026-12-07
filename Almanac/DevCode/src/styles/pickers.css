@@ -12,7 +12,7 @@
 :is(.select-trigger, .date-trigger) > svg { color: var(--ink-2); }
 :is(.select-trigger, .date-trigger):not(:disabled):is(:hover, [aria-expanded="true"]) { background: var(--brand-100); }
 :is(.select-trigger, .date-trigger):active { background: var(--control-focus); }
-:is(.select-trigger, .date-trigger):focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+:is(.select-trigger, .date-trigger):focus-visible { outline: none; background: var(--control-focus); }
 .select-field:has(select:disabled) .select-trigger { opacity: .55; pointer-events: none; }
 :is(.select-trigger, .date-trigger)[aria-invalid="true"] { background: var(--red-50); outline-color: var(--red); }
 .date-trigger { font-variant-numeric: tabular-nums; }
@@ -28,7 +28,7 @@
 .picker {
   position: fixed; inset: auto; margin: 0; padding: 8px;
   border: 0; border-radius: 14px; color: var(--ink);
-  background: color-mix(in srgb, var(--ink) 5%, var(--floating-surface)); box-shadow: var(--sh-3);
+  background: color-mix(in srgb, var(--ink) 5%, var(--floating-surface)); box-shadow: var(--sh-2);
   overflow: auto; overscroll-behavior: contain; scrollbar-width: var(--scrollbar-width, thin);
 }
 .picker button {
@@ -38,7 +38,7 @@
 .picker button:is([aria-selected="true"], [aria-pressed="true"]) {
   color: var(--brand-d); background: var(--brand-100); font-weight: 600;
 }
-.picker button:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.picker button:focus-visible { outline: none; background: var(--brand-100); }
 .picker-select button {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   width: 100%; min-height: 32px; padding: 4px 8px; text-align: left;

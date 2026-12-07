@@ -176,8 +176,10 @@ impl Repository<'_> {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
-const TOKEN_SERVICE: &str = "Almanac Git Sync";
+/// Local configuration file holding Git access tokens, stored beside the
+/// database in the data directory. It is never part of the SQLite snapshot,
+/// so tokens are not uploaded by synchronization.
+pub const TOKEN_FILE: &str = "git-credentials.json";
 
 fn validate_remote(remote: &str) -> Result<Url> {
     let url = Url::parse(remote).map_err(|_| "请输入 HTTPS Git 仓库地址")?;
@@ -193,119 +195,62 @@ fn validate_remote(remote: &str) -> Result<Url> {
     Ok(url)
 }
 
-#[cfg(target_os = "macos")]
-fn save_token(remote: &str, token: &str) -> Result<()> {
-    security_framework::passwords::set_generic_password(TOKEN_SERVICE, remote, token.as_bytes())
-        .map_err(|_| "无法写入 macOS 钥匙串，请确认 Almanac 的钥匙串访问权限".into())
+fn token_file(store: &Store) -> Result<std::path::PathBuf> {
+    Ok(store.path.parent().ok_or("数据目录无效")?.join(TOKEN_FILE))
 }
 
-#[cfg(target_os = "macos")]
-fn read_token(remote: &str) -> Result<String> {
-    let bytes = security_framework::passwords::get_generic_password(TOKEN_SERVICE, remote)
-        .map_err(|_| "无法读取 Git 访问令牌，请在数据管理中重新配置或允许访问钥匙串")?;
-    String::from_utf8(bytes).map_err(|_| "Git 访问令牌无效，请重新配置".into())
-}
-
-// Credential Manager compares targets case-insensitively. Encoding the URL's bytes
-// keeps case-sensitive repository paths from sharing a stored credential.
-#[cfg(any(target_os = "windows", test))]
-fn windows_token_target(remote: &str) -> Vec<u16> {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    TOKEN_SERVICE
-        .encode_utf16()
-        .chain(std::iter::once(b':' as u16))
-        .chain(remote.bytes().flat_map(|byte| {
-            [
-                HEX[(byte >> 4) as usize] as u16,
-                HEX[(byte & 15) as usize] as u16,
-            ]
-        }))
-        .chain(std::iter::once(0))
-        .collect()
-}
-
-#[cfg(target_os = "windows")]
-fn save_token(remote: &str, token: &str) -> Result<()> {
-    use windows_sys::Win32::Security::Credentials::{
-        CredWriteW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE,
-        CRED_TYPE_GENERIC,
-    };
-
-    let size = u32::try_from(token.len())
-        .ok()
-        .filter(|size| *size <= CRED_MAX_CREDENTIAL_BLOB_SIZE)
-        .ok_or("Git 访问令牌过长")?;
-    let mut target = windows_token_target(remote);
-    let credential = CREDENTIALW {
-        Type: CRED_TYPE_GENERIC,
-        TargetName: target.as_mut_ptr(),
-        CredentialBlobSize: size,
-        CredentialBlob: token.as_ptr().cast_mut(),
-        Persist: CRED_PERSIST_LOCAL_MACHINE,
-        ..Default::default()
-    };
-    // CredWriteW borrows both pointers only during the call and reads their contents.
-    if unsafe { CredWriteW(&credential, 0) } == 0 {
-        return Err("无法写入 Windows 凭据管理器，请检查当前账户的凭据存储权限".into());
+/// Reads `{ "tokens": { "<remote>": "<token>" } }`. A missing file is empty.
+fn read_tokens(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => return Err("Git 令牌配置文件不是普通文件，已停止读取".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(error(e)),
     }
-    Ok(())
+    let text = fs::read_to_string(path).map_err(|_| "无法读取本地 Git 令牌配置文件")?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| "本地 Git 令牌配置文件已损坏，请重新保存配置")?;
+    Ok(value
+        .get("tokens")
+        .and_then(|tokens| tokens.as_object())
+        .cloned()
+        .unwrap_or_default())
 }
 
-#[cfg(target_os = "windows")]
-fn read_token(remote: &str) -> Result<String> {
-    use windows_sys::Win32::Security::Credentials::{
-        CredFree, CredReadW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_TYPE_GENERIC,
-    };
-
-    struct Credential(*mut CREDENTIALW);
-    impl Drop for Credential {
-        fn drop(&mut self) {
-            // CredReadW allocated the single block for the record and all its fields.
-            unsafe { CredFree(self.0.cast()) };
-        }
-    }
-    let target = windows_token_target(remote);
-    let mut raw = std::ptr::null_mut();
-    if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut raw) } == 0 || raw.is_null() {
-        return Err(
-            "无法读取 Git 访问令牌，请在数据管理中重新配置或检查 Windows 凭据管理器".into(),
-        );
-    }
-    let credential = Credential(raw);
-    // The allocation remains live until Credential is dropped.
-    let record = unsafe { &*credential.0 };
-    if record.CredentialBlob.is_null()
-        || record.CredentialBlobSize == 0
-        || record.CredentialBlobSize > CRED_MAX_CREDENTIAL_BLOB_SIZE
+fn save_token(path: &Path, remote: &str, token: &str) -> Result<()> {
+    // A corrupt file is replaced rather than blocking the user from re-saving.
+    let mut tokens = read_tokens(path).unwrap_or_default();
+    // Only the current repository is kept, so replaced repositories do not
+    // leave stale tokens behind.
+    tokens.clear();
+    tokens.insert(remote.to_owned(), serde_json::Value::String(token.to_owned()));
+    let body = serde_json::to_vec_pretty(&serde_json::json!({ "version": 1, "tokens": tokens }))
+        .map_err(error)?;
+    let parent = path.parent().ok_or("数据目录无效")?;
+    fs::create_dir_all(parent).map_err(error)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
+    #[cfg(unix)]
     {
-        return Err("Git 访问令牌无效，请重新配置".into());
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(error)?;
     }
-    let bytes = unsafe {
-        std::slice::from_raw_parts(record.CredentialBlob, record.CredentialBlobSize as usize)
-    };
-    std::str::from_utf8(bytes)
-        .map(str::to_owned)
-        .map_err(|_| "Git 访问令牌无效，请重新配置".into())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-static SESSION_TOKEN: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn save_token(remote: &str, token: &str) -> Result<()> {
-    *SESSION_TOKEN.lock().map_err(error)? = Some((remote.to_owned(), token.to_owned()));
+    temp.write_all(&body).map_err(error)?;
+    temp.as_file().sync_all().map_err(error)?;
+    temp.persist(path)
+        .map_err(|_| "无法写入本地 Git 令牌配置文件，请检查数据目录的写入权限")?;
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn read_token(remote: &str) -> Result<String> {
-    SESSION_TOKEN
-        .lock()
-        .map_err(error)?
-        .as_ref()
-        .filter(|(address, _)| address == remote)
-        .map(|(_, token)| token.to_owned())
-        .ok_or_else(|| "请在数据管理中重新配置本次运行的 Git 访问令牌".into())
+fn read_token(path: &Path, remote: &str) -> Result<String> {
+    read_tokens(path)?
+        .get(remote)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "未找到该仓库的 Git 访问令牌，请在数据管理中重新填写并保存配置".into())
 }
 
 pub fn configure(store: &mut Store, remote: &str, token: &str) -> Result<()> {
@@ -314,7 +259,10 @@ pub fn configure(store: &mut Store, remote: &str, token: &str) -> Result<()> {
     if token.is_empty() {
         return Err("请输入 Git 访问令牌".into());
     }
-    save_token(url.as_str(), token)?;
+    if token.chars().any(char::is_control) {
+        return Err("Git 访问令牌包含无效字符".into());
+    }
+    save_token(&token_file(store)?, url.as_str(), token)?;
     store.set_preference("gitRemote", serde_json::json!(url.as_str()))
 }
 
@@ -324,7 +272,7 @@ pub fn synchronize(store: &mut Store, restore: bool) -> Result<()> {
         .and_then(|value| value.as_str().map(str::to_owned))
         .ok_or("请在数据管理中配置 Git 仓库")?;
     let url = validate_remote(&remote)?;
-    let token = read_token(url.as_str())?;
+    let token = read_token(&token_file(store)?, url.as_str())?;
     let username = if url.host_str() == Some("github.com") {
         "x-access-token"
     } else {
@@ -346,6 +294,12 @@ fn sync(
     protocol: &str,
     restore: bool,
 ) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    let staging = tempfile::Builder::new()
+        .prefix(".almanac-sync-")
+        .tempdir_in(store.path.parent().ok_or("数据目录无效")?)
+        .map_err(error)?;
+    #[cfg(not(target_os = "windows"))]
     let staging = tempfile::tempdir().map_err(error)?;
     let repository = Repository {
         directory: staging.path(),
@@ -392,18 +346,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_credential_namespace_distinguishes_repo_path_case() {
-        let a = windows_token_target("https://example.test/Ab");
-        let b = windows_token_target("https://example.test/aB");
-        let target = |wide: &[u16]| {
-            assert_eq!(wide.last(), Some(&0));
-            String::from_utf16(&wide[..wide.len() - 1]).unwrap()
-        };
-        assert_ne!(
-            target(&a).to_ascii_lowercase(),
-            target(&b).to_ascii_lowercase()
-        );
-        assert!(target(&a).starts_with("Almanac Git Sync:"));
+    fn token_file_round_trip_is_local_and_not_in_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = Store::open(temp.path().join("almanac.sqlite")).unwrap();
+        assert!(configure(&mut store, "https://example.test/Ab.git", "  ").is_err());
+        configure(&mut store, "https://example.test/Ab.git", " secret-1 ").unwrap();
+        let path = temp.path().join(TOKEN_FILE);
+        assert!(path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(read_token(&path, "https://example.test/Ab.git").unwrap(), "secret-1");
+        // Repository paths are case-sensitive.
+        assert!(read_token(&path, "https://example.test/ab.git").is_err());
+        // Re-configuring replaces the old repository's token.
+        configure(&mut store, "https://example.test/other.git", "secret-2").unwrap();
+        assert!(read_token(&path, "https://example.test/Ab.git").is_err());
+        assert_eq!(read_token(&path, "https://example.test/other.git").unwrap(), "secret-2");
+        // The token never enters the database that synchronization uploads.
+        let leaked: i64 = store
+            .db
+            .query_row(
+                "SELECT count(*) FROM preferences WHERE value LIKE '%secret-%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        assert_eq!(leaked, 0);
+        // A corrupt file reports an error but can be overwritten by saving again.
+        fs::write(&path, b"{not json").unwrap();
+        assert!(read_token(&path, "https://example.test/other.git").is_err());
+        configure(&mut store, "https://example.test/other.git", "secret-3").unwrap();
+        assert_eq!(read_token(&path, "https://example.test/other.git").unwrap(), "secret-3");
     }
 
     #[test]

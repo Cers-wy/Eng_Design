@@ -81,16 +81,19 @@ export function invoiceDetail(store, record, queue, remove, { origin, returnFocu
       if (action === 'recognize-one') {
         if (queue.active) throw new Error('请等当前批量识别完成后再试');
         win.status('正在识别…');
-        await queue.run([store.get(record.id)]);
-        const latest = store.get(record.id).fields;
-        for (const [key, value] of Object.entries(latest)) {
-          const input = form.elements.namedItem(key);
-          if (!input || input.type === 'checkbox' || input.value !== shownValue(key, baseline[key])) continue;
-          input.value = shownValue(key, value);
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-        baseline = latest;
-        win.status(latest.ocr || '识别完成');
+        // Recognition belongs to the queue, not to the lifetime of this drawer.
+        void queue.run([store.get(record.id)]).then(() => {
+          const latest = store.get(record.id)?.fields;
+          if (win.signal.aborted || !latest) return;
+          for (const [key, value] of Object.entries(latest)) {
+            const input = form.elements.namedItem(key);
+            if (!input || input.type === 'checkbox' || input.value !== shownValue(key, baseline[key])) continue;
+            input.value = shownValue(key, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          baseline = latest;
+          win.status(latest.ocr || '识别完成');
+        }).catch(error => { if (!win.signal.aborted) win.failure(error); });
         return;
       }
       const current = file();
@@ -278,6 +281,7 @@ export function invoiceDetail(store, record, queue, remove, { origin, returnFocu
       }
     } catch (error) {
       if (!active(id)) return;
+      releasePreview();
       const message = problemText(error);
       target.textContent = /\p{Script=Han}/u.test(message) ? message : '无法预览此文件，可下载后打开。';
     }

@@ -34,14 +34,15 @@ dependencies = [
 
 [[package]]
 name = "almanac-desktop"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "base64 0.22.1",
  "cc",
  "chrono",
+ "percent-encoding",
+ "regex",
  "reqwest",
  "rusqlite",
- "security-framework",
  "serde",
  "serde_json",
  "tauri",
@@ -49,6 +50,8 @@ dependencies = [
  "tauri-plugin-dialog",
  "tempfile",
  "uuid",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

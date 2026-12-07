@@ -109,8 +109,11 @@ async function run(file, signal) {
     return results;
   } finally {
     signal.removeEventListener('abort', dispose);
-    await worker.terminate();
-    await pdf?.destroy();
+    try {
+      await worker.terminate();
+    } finally {
+      await pdf?.destroy();
+    }
   }
 }
 

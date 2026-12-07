@@ -51,8 +51,51 @@ const paths = {
   outdent: `<path d="M4 5h16M4 19h16m-8-9h8m-8 4h8M7 9l-3 3 3 3"/>`,
 };
 
+// Build a single shared SVG <symbol> sprite so repeated icons render via <use>
+// instead of allocating full SVG path/length/DOM trees on every card and row.
+const symbols = new Map();
+let spriteInstalled = false;
+
+function parseGlyph(raw) {
+  const open = raw.match(/<svg\b([^>]*)>/);
+  const body = raw.replace(/^[\s\S]*?<svg\b[^>]*>/, '').replace(/<\/svg>\s*$/, '').trim();
+  const attrs = open ? open[1] : '';
+  const viewBox = attrs.match(/\bviewBox="([^"]+)"/)?.[1] || '0 0 24 24';
+  const keep = ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin']
+    .map(name => {
+      const m = attrs.match(new RegExp(`\\b${name}="([^"]+)"`));
+      return m ? `${name}="${m[1]}"` : '';
+    }).filter(Boolean).join(' ');
+  return { viewBox, keep, body };
+}
+
+for (const [id, raw] of Object.entries(glyphs)) symbols.set(id, parseGlyph(raw));
+for (const [id, body] of Object.entries(paths)) {
+  if (!symbols.has(id)) symbols.set(id, { viewBox: '0 0 24 24', keep: '', body });
+}
+
+function ensureSprite() {
+  if (spriteInstalled || typeof document === 'undefined' || !document.body) return;
+  spriteInstalled = true;
+  if (document.getElementById('almanac-icon-sprite')) return;
+  const host = document.createElement('div');
+  host.innerHTML = `<svg id="almanac-icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none"><defs>${
+    [...symbols.entries()].map(([id, { viewBox, keep, body }]) =>
+      `<symbol id="alm-ico-${id}" viewBox="${viewBox}"${keep ? ' ' + keep : ''}>${body}</symbol>`).join('')
+  }</defs></svg>`;
+  document.body.prepend(host.firstElementChild);
+}
+
 export function icon(name, className = '') {
-  const glyph = glyphs[aliases[name] || name] || (paths[name]
-    ? `<svg viewBox="0 0 24 24" aria-hidden="true">${paths[name]}</svg>` : glyphs.about);
+  const key = aliases[name] || name;
+  const id = symbols.has(key) ? key : 'about';
+  const entry = symbols.get(id);
+  if (typeof document !== 'undefined' && document.body) {
+    ensureSprite();
+    const cls = className ? ` class="${className}"` : '';
+    const keep = entry.keep ? ` ${entry.keep}` : '';
+    return `<svg${cls} viewBox="${entry.viewBox}"${keep} aria-hidden="true"><use href="#alm-ico-${id}"/></svg>`;
+  }
+  const glyph = glyphs[id] || `<svg viewBox="${entry.viewBox}" aria-hidden="true">${entry.body}</svg>`;
   return className ? glyph.replace('<svg ', `<svg class="${className}" `) : glyph;
 }

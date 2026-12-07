@@ -171,6 +171,11 @@ export function installPickers() {
       error.scrollIntoView({ block: 'nearest' });
     }
 
+    // WebKit can move focus to the enclosing modal before a pointer click fires.
+    // Keep focus in the date input until the existing click handler commits it.
+    popup.addEventListener('pointerdown', event => {
+      if (event.button === 0 && event.target.closest('[data-apply-date]')) event.preventDefault();
+    });
     popup.addEventListener('click', event => {
       const choice = event.target.closest('button');
       if (!choice) return;

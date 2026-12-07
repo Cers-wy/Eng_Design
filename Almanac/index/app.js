@@ -1,12 +1,15 @@
 'use strict';
 
+// Prevent platform menus; named application menus handle their own rows.
+window.addEventListener('contextmenu', event => event.preventDefault(), { capture: true });
+
 /**
  * 综合管理平台 · Linear 风格前端原型
  * 导航：主页 | 任务（列表/看板/甘特图） | 需求（需求池、需求：列表/看板/甘特图） | 发票
  * 按钮交互：纯图标按钮 + 鼠标悬停悬浮文字提示 (Tooltip)
  */
 
-const ICONS = {
+const RAW_ICONS = {
   home: '<svg class="ico" viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z"/><path d="M9.5 20.5v-6h5v6"/></svg>',
   tasks: document.querySelector('#sidebar-nav [data-nav="tasks"] svg').outerHTML,
   pool: '<svg class="ico" viewBox="0 0 24 24"><path d="M4 12 7 5h10l3 7v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zm0 0h4l1.5 2.5h5L16 12h4"/></svg>',
@@ -27,6 +30,29 @@ const ICONS = {
   chevDown: '<svg class="ico chev" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg>',
 };
 
+const ICONS = (() => {
+  const defs = [];
+  const map = {};
+  for (const [key, raw] of Object.entries(RAW_ICONS)) {
+    const open = raw.match(/<svg\b([^>]*)>/);
+    const body = raw.replace(/^[\s\S]*?<svg\b[^>]*>/, '').replace(/<\/svg>\s*$/, '').trim();
+    const attrs = open ? open[1] : '';
+    const viewBox = attrs.match(/\bviewBox="([^"]+)"/)?.[1] || '0 0 24 24';
+    const cls = attrs.match(/\bclass="([^"]+)"/)?.[1] || 'ico';
+    const keep = ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin']
+      .map(name => {
+        const m = attrs.match(new RegExp(`\\b${name}="([^"]+)"`));
+        return m ? `${name}="${m[1]}"` : '';
+      }).filter(Boolean).join(' ');
+    defs.push(`<symbol id="alm-p-${key}" viewBox="${viewBox}"${keep ? ' ' + keep : ''}>${body}</symbol>`);
+    map[key] = `<svg class="${cls}" viewBox="${viewBox}"${keep ? ' ' + keep : ''} aria-hidden="true"><use href="#alm-p-${key}"/></svg>`;
+  }
+  const host = document.createElement('div');
+  host.innerHTML = `<svg id="almanac-proto-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none"><defs>${defs.join('')}</defs></svg>`;
+  document.body.prepend(host.firstElementChild);
+  return map;
+})();
+
 const MODULES = {
   home: {
     title: '主页', subtitle: '工作台总览与待办提醒', icon: 'home', createLabel: '快速新建',
@@ -41,9 +67,9 @@ const MODULES = {
     ],
   },
   'req-pool': {
-    title: '需求池', subtitle: '收集、评估并筛选原始需求', icon: 'pool', createLabel: '录入需求池',
+    title: '需求', subtitle: '收集、评估并筛选原始需求', icon: 'pool', createLabel: '录入需求',
     views: [
-      { id: 'list', label: '全部需求池', icon: 'list' },
+      { id: 'list', label: '全部需求', icon: 'list' },
       { id: 'source', label: '按来源分组', icon: 'group' },
     ],
   },
@@ -117,7 +143,7 @@ const state = {
 
   requirements: [
     { id: 'REQ-201', title: '发票审批流与电子发票台账管理 V1.2', stage: '开发中', priority: '紧急', module: '财务模块', owner: '陈明', release: 'V2.4', progress: 72, startDate: '2026-11-27', endDate: '2026-12-09', desc: '实现销项/进项发票全生命周期管理、状态流转与金额汇总统计。' },
-    { id: 'REQ-202', title: '需求池一键转入正式需求与来源追踪', stage: '设计中', priority: '高', module: '需求模块', owner: '林雪', release: 'V2.4', progress: 45, startDate: '2026-12-01', endDate: '2026-12-13', desc: '规范需求池到正式需求排期的流转闭环，保留原始提出人信息。' },
+    { id: 'REQ-202', title: '需求池一键纳入迭代与来源追踪', stage: '设计中', priority: '高', module: '需求模块', owner: '林雪', release: 'V2.4', progress: 45, startDate: '2026-12-01', endDate: '2026-12-13', desc: '规范需求池到正式需求排期的流转闭环，保留原始提出人信息。' },
     { id: 'REQ-203', title: '任务中心支持列表/看板/甘特图三视图', stage: '待排期', priority: '中', module: '任务模块', owner: '周航', release: 'V2.5', progress: 15, startDate: '2026-12-07', endDate: '2026-12-18', desc: '提供高效键盘流与甘特排期视图，提升日常协作速度。' },
     { id: 'REQ-204', title: '综合管理平台主页驾驶舱与全局命令面板', stage: '已上线', priority: '高', module: '基础框架', owner: '陈明', release: 'V2.3', progress: 100, startDate: '2026-11-25', endDate: '2026-12-01', desc: '汇总任务、需求与发票核心指标，支持 Ctrl+K 快速跳转。' },
   ],
@@ -332,7 +358,7 @@ document.addEventListener('focusout', hideTooltip);
 
 function renderSidebarState() {
   els.shell.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
-  els.sidebarNav.querySelectorAll('.nav-item').forEach(btn => {
+  els.sidebarNav.parentElement.querySelectorAll('.nav-item').forEach(btn => {
     if (btn.dataset.nav === state.activeNav) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   });
@@ -358,23 +384,42 @@ function renderOverviewVisibility() {
   if (home) els.btnInspector.setAttribute('aria-pressed', String(open));
 }
 
+let headerModule;
+const headerModuleCache = new Map();
+
 function renderHeaderState() {
   const mod = MODULES[state.activeNav] || MODULES.home;
   els.shell.dataset.activeModule = state.activeNav;
-  els.locationIcon.innerHTML = ICONS[mod.icon];
-  els.locationTitle.textContent = mod.title;
-  els.locationSubtitle.textContent = mod.subtitle;
+  if (headerModule !== mod) {
+    let cached = headerModuleCache.get(mod);
+    if (!cached) {
+      const iconHost = document.createElement('span');
+      iconHost.innerHTML = ICONS[mod.icon];
+      const tabsHost = document.createElement('div');
+      tabsHost.innerHTML = mod.views.map(v =>
+        `<button type="button" class="view-tab-icon" data-view="${v.id}" aria-pressed="false" aria-label="${esc(v.label)}" data-tooltip="${esc(v.label)}" data-tooltip-pos="bottom">${ICONS[v.icon]}</button>`
+      ).join('');
+      cached = { icon: [...iconHost.childNodes], tabs: [...tabsHost.children] };
+      headerModuleCache.set(mod, cached);
+    }
+    els.locationIcon.replaceChildren(...cached.icon);
+    els.locationTitle.textContent = mod.title;
+    els.locationSubtitle.textContent = mod.subtitle;
+    els.viewTabs.hidden = mod.views.length < 2;
+    els.viewTabs.replaceChildren(...cached.tabs);
+    headerModule = mod;
+  }
 
   els.btnCreate.hidden = state.activeNav === 'home';
   els.btnCreate.setAttribute('aria-label', mod.createLabel);
   els.btnCreate.dataset.tooltip = `${mod.createLabel} (C)`;
   els.btnInspector.setAttribute('aria-pressed', String(state.inspectorOpen));
 
-  // 纯图标视图切换按钮 + 悬停文字提示
-  els.viewTabs.hidden = mod.views.length < 2;
-  els.viewTabs.innerHTML = mod.views.map(v =>
-    `<button type="button" class="view-tab-icon" data-view="${v.id}" aria-pressed="${state.activeView === v.id}" aria-label="${esc(v.label)}" data-tooltip="${esc(v.label)}" data-tooltip-pos="bottom">${ICONS[v.icon]}</button>`
-  ).join('');
+  // 在同模块内只更新选中态，保留原来的图标节点和键盘焦点。
+  for (const tab of els.viewTabs.children) {
+    const pressed = String(state.activeView === tab.dataset.view);
+    if (tab.getAttribute('aria-pressed') !== pressed) tab.setAttribute('aria-pressed', pressed);
+  }
 
   els.btnFilter.dataset.tooltip = `筛选：${state.filterValue}`;
   els.btnFilter.classList.toggle('has-filter', state.filterValue !== '全部');
@@ -421,7 +466,7 @@ function renderGanttView(items, type) {
   const trackWidth = date.days * dayWidth;
   const weekendOffset = ((6 - startDate.getDay() + 7) % 7) * dayWidth;
 
-  const rowsHtml = items.map(item => {
+  const renderRow = item => {
     if (item.group) return item.markup;
     const statusText = type === 'task' ? item.status : item.stage;
     const color = COLOR_MAP[statusText] || '#6268d7';
@@ -451,7 +496,8 @@ function renderGanttView(items, type) {
         </div>
       </div>
     `;
-  }).join('');
+  };
+  const rowsHtml = integration?.virtualizeTimeline(items, renderRow) ?? items.map(renderRow).join('');
 
   const legendItems = integration?.legend(type) || (type === 'task'
     ? [['待开始', COLOR_MAP['待开始']], ['进行中', COLOR_MAP['进行中']], ['已完成', COLOR_MAP['已完成']]]
@@ -459,7 +505,7 @@ function renderGanttView(items, type) {
 
   els.mainCanvas.innerHTML = `
     <div class="gantt-wrap">
-      <div class="gantt-scroller" data-days="${date.days}" style="--gantt-day-width:${dayWidth}px;--gantt-weekend-offset:${weekendOffset}px;">
+      <div class="gantt-scroller" tabindex="0" role="region" aria-label="甘特图时间轴" data-days="${date.days}" style="--gantt-day-width:${dayWidth}px;--gantt-weekend-offset:${weekendOffset}px;">
         <div class="gantt-table">
           <div class="gantt-header">
             <div class="gantt-left-head">
@@ -493,106 +539,149 @@ function renderGanttView(items, type) {
    五大业务页面渲染
    ========================================================================== */
 
+let homeShell;
+
 function renderHomePage() {
-  const activeTasks = state.tasks.filter(t => !(t.done ?? (t.status === '已完成')));
-  const pendingPool = state.reqPool.filter(p => p.status === '待评估');
+  const overview = integration?.overview?.();
+  const activeTasks = overview?.recentTasks ?? state.tasks.filter(t => !(t.done ?? (t.status === '已完成')));
+  const pendingPool = overview?.recentPool ?? state.reqPool.filter(p => p.status === '待评估');
   const activeReqs = state.requirements.filter(r => !(r.done ?? (r.stage === '已上线')));
   const pendingInvoices = state.invoices.filter(i => i.recognitionFailed ?? (i.status === '待审核'));
-  const totalOutAmount = state.invoices.filter(i => i.direction === '销项').reduce((s, i) => s + (i.amount ?? 0), 0);
+  const totalOutAmount = overview ? overview.outInvoiceCents / 100 : state.invoices.filter(i => i.direction === '销项').reduce((s, i) => s + (i.amount ?? 0), 0);
 
-  els.mainCanvas.innerHTML = `
-    <div class="home-container">
-      <div class="home-header">
-        <div>
-          <h1>工作台主页</h1>
-          <p>统一管理日常任务、需求池评审、需求排期与财务发票台账</p>
-        </div>
-        <div class="quick-bar">
-          <button type="button" class="icon-btn quiet-action" data-action="create-task" aria-label="新建任务" data-tooltip="新建任务">${ICONS.tasks}</button>
-          <button type="button" class="icon-btn quiet-action" data-action="create-pool" aria-label="录入需求池" data-tooltip="录入需求池">${ICONS.pool}</button>
-          <button type="button" class="icon-btn quiet-action" data-action="create-req" aria-label="新建需求" data-tooltip="新建需求">${ICONS.req}</button>
-          <button type="button" class="icon-btn quiet-action" data-action="create-invoice" aria-label="新增发票" data-tooltip="新增发票">${ICONS.invoice}</button>
-        </div>
-      </div>
-
-      <section class="kpi-grid">
-        <button type="button" class="kpi-card" data-nav="tasks">
-          <span class="kpi-label"><span>进行中 / 待办任务</span><span>${ICONS.tasks}</span></span>
-          <span class="kpi-value">${activeTasks.length}</span>
-          <span class="kpi-foot">共 ${state.tasks.length} 项任务 · 支持甘特图</span>
-        </button>
-        <button type="button" class="kpi-card" data-nav="req-pool">
-          <span class="kpi-label"><span>待评估需求池</span><span>${ICONS.pool}</span></span>
-          <span class="kpi-value">${pendingPool.length}</span>
-          <span class="kpi-foot">可一键转入正式需求</span>
-        </button>
-        <button type="button" class="kpi-card" data-nav="requirements">
-          <span class="kpi-label"><span>推进中需求</span><span>${ICONS.req}</span></span>
-          <span class="kpi-value">${activeReqs.length}</span>
-          <span class="kpi-foot">已上线 ${integration ? state.requirements.filter(item => ['上线', '完成'].includes(item.stage)).length : state.requirements.length - activeReqs.length} 项 · 支持甘特图</span>
-        </button>
-        <button type="button" class="kpi-card" data-nav="invoices">
-          <span class="kpi-label"><span>销项发票总额</span><span>${ICONS.invoice}</span></span>
-          <span class="kpi-value" style="font-size:18px;">${fmtMoney(totalOutAmount)}</span>
-          <span class="kpi-foot">${integration ? `已识别 ${state.invoices.filter(i => i.status === '已识别').length} 张` : `${pendingInvoices.length} 张发票待审核`}</span>
-        </button>
-      </section>
-
-      <section class="home-split">
-        <div class="panel-card">
-          <div class="panel-head">
-            <span>近期重点任务</span>
-            <button type="button" class="icon-btn" data-nav="tasks" aria-label="查看全部任务" data-tooltip="查看全部任务">${ICONS.arrowRight}</button>
-          </div>
+  if (!homeShell) {
+    const host = document.createElement('div');
+    host.innerHTML = `
+      <div class="home-container">
+        <div class="home-header">
           <div>
-            ${activeTasks.slice(0, 5).map(t => `
-              <button type="button" class="compact-row recent-task-row" data-select="task:${t.id}">
-                <span style="color:${COLOR_MAP[t.status]}">${ICONS.status}</span>
-                <span class="issue-id">${esc(t.id)}</span>
-                <span class="title">${esc(t.title)}</span>
-                <span class="meta">${fmtShortDate(t.endDate)}</span>
-                <span class="tag-pill"><span class="dot" style="--dot:${COLOR_MAP[t.priority]}"></span>${esc(t.priority)}</span>
-              </button>
-            `).join('')}
+            <h1>工作台主页</h1>
+            <p>统一管理日常任务、需求收集、迭代计划与财务发票台账</p>
+          </div>
+          <div class="quick-bar">
+            <button type="button" class="icon-btn quiet-action" data-action="create-task" aria-label="新建任务" data-tooltip="新建任务">${ICONS.tasks}</button>
+            <button type="button" class="icon-btn quiet-action" data-action="create-pool" aria-label="录入需求" data-tooltip="录入需求">${ICONS.pool}</button>
+            <button type="button" class="icon-btn quiet-action" data-action="create-req" aria-label="新建迭代" data-tooltip="新建迭代">${ICONS.req}</button>
+            <button type="button" class="icon-btn quiet-action" data-action="create-invoice" aria-label="新增发票" data-tooltip="新增发票">${ICONS.invoice}</button>
           </div>
         </div>
-
-        <div style="display:grid;gap:16px;">
+        <section class="kpi-grid">
+          <button type="button" class="kpi-card" data-nav="tasks">
+            <span class="kpi-label"><span>进行中 / 待办任务</span><span>${ICONS.tasks}</span></span>
+            <span class="kpi-value" data-home-kpi="task-open"></span>
+            <span class="kpi-foot" data-home-kpi="task-foot"></span>
+          </button>
+          <button type="button" class="kpi-card" data-nav="req-pool">
+            <span class="kpi-label"><span>待纳入需求</span><span>${ICONS.pool}</span></span>
+            <span class="kpi-value" data-home-kpi="pool-open"></span>
+            <span class="kpi-foot">可纳入项目迭代</span>
+          </button>
+          <button type="button" class="kpi-card" data-nav="requirements">
+            <span class="kpi-label"><span>项目迭代</span><span>${ICONS.req}</span></span>
+            <span class="kpi-value" data-home-kpi="iter-count"></span>
+            <span class="kpi-foot" data-home-kpi="iter-foot"></span>
+          </button>
+          <button type="button" class="kpi-card" data-nav="invoices">
+            <span class="kpi-label"><span>销项发票总额</span><span>${ICONS.invoice}</span></span>
+            <span class="kpi-value" style="font-size:18px;" data-home-kpi="inv-total"></span>
+            <span class="kpi-foot" data-home-kpi="inv-foot"></span>
+          </button>
+        </section>
+        <section class="home-split">
           <div class="panel-card">
             <div class="panel-head">
-              <span>需求池待评估</span>
-              <button type="button" class="icon-btn" data-nav="req-pool" aria-label="进入需求池" data-tooltip="进入需求池">${ICONS.arrowRight}</button>
+              <span>近期重点任务</span>
+              <button type="button" class="icon-btn" data-nav="tasks" aria-label="查看全部任务" data-tooltip="查看全部任务">${ICONS.arrowRight}</button>
             </div>
-            <div>
-              ${pendingPool.slice(0, 3).map(p => `
-                <button type="button" class="compact-row" data-select="pool:${p.id}">
-                  <span class="dot" style="--dot:${COLOR_MAP[p.priority]}"></span>
-                  <span class="title">${esc(p.title)}</span>
-                  <span class="meta">${esc(p.source)}</span>
-                </button>
-              `).join('') || '<div style="padding:14px;color:var(--text-muted);font-size:var(--font-size-small);">暂无待评估需求</div>'}
+            <div data-home-list="tasks"></div>
+          </div>
+          <div style="display:grid;gap:16px;">
+            <div class="panel-card">
+              <div class="panel-head">
+                <span>需求待纳入</span>
+                <button type="button" class="icon-btn" data-nav="req-pool" aria-label="进入需求" data-tooltip="进入需求">${ICONS.arrowRight}</button>
+              </div>
+              <div data-home-list="pool"></div>
+            </div>
+            <div class="panel-card">
+              <div class="panel-head">
+                <span>${integration ? '识别失败的发票' : '待审核发票'}</span>
+                <button type="button" class="icon-btn" data-nav="invoices" aria-label="进入发票台账" data-tooltip="进入发票台账">${ICONS.arrowRight}</button>
+              </div>
+              <div data-home-list="invoices"></div>
             </div>
           </div>
+        </section>
+      </div>`;
+    const root = host.firstElementChild;
+    const q = sel => root.querySelector(sel);
+    homeShell = {
+      root,
+      taskOpen: q('[data-home-kpi="task-open"]'),
+      taskFoot: q('[data-home-kpi="task-foot"]'),
+      poolOpen: q('[data-home-kpi="pool-open"]'),
+      iterCount: q('[data-home-kpi="iter-count"]'),
+      iterFoot: q('[data-home-kpi="iter-foot"]'),
+      invTotal: q('[data-home-kpi="inv-total"]'),
+      invFoot: q('[data-home-kpi="inv-foot"]'),
+      tasksBox: q('[data-home-list="tasks"]'),
+      poolBox: q('[data-home-list="pool"]'),
+      invBox: q('[data-home-list="invoices"]'),
+      lastTasks: '', lastPool: '', lastInv: '',
+    };
+  }
 
-          <div class="panel-card">
-            <div class="panel-head">
-              <span>${integration ? '识别失败的发票' : '待审核发票'}</span>
-              <button type="button" class="icon-btn" data-nav="invoices" aria-label="进入发票台账" data-tooltip="进入发票台账">${ICONS.arrowRight}</button>
-            </div>
-            <div>
-              ${pendingInvoices.map(inv => `
-                <button type="button" class="compact-row" data-select="invoice:${inv.id}">
-                  <span class="dot" style="--dot:var(--accent-gold)"></span>
-                  <span class="title">${esc(inv.company)} · ${esc(inv.title)}</span>
-                  <span class="meta" style="color:var(--text-bright)">${inv.amount == null ? "—" : fmtMoney(inv.amount)}</span>
-                </button>
-              `).join('') || `<div style="padding:14px;color:var(--text-muted);font-size:var(--font-size-small);">${integration ? '暂无识别失败的发票' : '暂无待处理发票'}</div>`}
-            </div>
-          </div>
-        </div>
-      </section>
-    </div>
-  `;
+  homeShell.taskOpen.textContent = String(overview?.taskOpen ?? activeTasks.length);
+  homeShell.taskFoot.textContent = `共 ${overview?.taskTotal ?? state.tasks.length} 项任务 · 支持甘特图`;
+  homeShell.poolOpen.textContent = String(overview?.pendingPool ?? pendingPool.length);
+  homeShell.iterCount.textContent = String(overview?.iterations ?? integration?.iterationCount() ?? activeReqs.length);
+  homeShell.iterFoot.textContent = `已上线 ${overview?.releasedIterations ?? (integration ? integration.liveIterationCount() : state.requirements.length - activeReqs.length)} 个版本`;
+  homeShell.invTotal.textContent = fmtMoney(totalOutAmount);
+  homeShell.invFoot.textContent = integration
+    ? `已识别 ${overview?.recognizedInvoices ?? state.invoices.filter(i => i.status === '已识别').length} 张`
+    : `${pendingInvoices.length} 张发票待审核`;
+
+  const tasksHtml = activeTasks.slice(0, 5).map(t => `
+    <button type="button" class="compact-row recent-task-row" data-select="task:${t.id}">
+      <span style="color:${COLOR_MAP[t.status]}">${ICONS.status}</span>
+      <span class="issue-id">${esc(t.id)}</span>
+      <span class="title">${esc(t.title)}</span>
+      <span class="meta">${fmtShortDate(t.endDate)}</span>
+      <span class="tag-pill"><span class="dot" style="--dot:${COLOR_MAP[t.priority]}"></span>${esc(t.priority)}</span>
+    </button>
+  `).join('');
+  if (homeShell.lastTasks !== tasksHtml) {
+    homeShell.tasksBox.innerHTML = tasksHtml;
+    homeShell.lastTasks = tasksHtml;
+  }
+
+  const poolHtml = pendingPool.slice(0, 3).map(p => `
+    <button type="button" class="compact-row" data-select="pool:${p.id}">
+      <span class="dot" style="--dot:${COLOR_MAP[p.priority]}"></span>
+      <span class="title">${esc(p.title)}</span>
+      <span class="meta">${esc(p.source)}</span>
+    </button>
+  `).join('') || '<div style="padding:14px;color:var(--text-muted);font-size:var(--font-size-small);">暂无待评估需求</div>';
+  if (homeShell.lastPool !== poolHtml) {
+    homeShell.poolBox.innerHTML = poolHtml;
+    homeShell.lastPool = poolHtml;
+  }
+
+  const invHtml = overview && overview.failedInvoices
+    ? `<div style="padding:14px;color:var(--text-muted);font-size:var(--font-size-small);">${overview.failedInvoices} 张识别失败，进入发票台账查看</div>`
+    : pendingInvoices.map(inv => `
+      <button type="button" class="compact-row" data-select="invoice:${inv.id}">
+        <span class="dot" style="--dot:var(--accent-gold)"></span>
+        <span class="title">${esc(inv.company)} · ${esc(inv.title)}</span>
+        <span class="meta" style="color:var(--text-bright)">${inv.amount == null ? "—" : fmtMoney(inv.amount)}</span>
+      </button>
+    `).join('') || `<div style="padding:14px;color:var(--text-muted);font-size:var(--font-size-small);">${integration ? '暂无识别失败的发票' : '暂无待处理发票'}</div>`;
+  if (homeShell.lastInv !== invHtml) {
+    homeShell.invBox.innerHTML = invHtml;
+    homeShell.lastInv = invHtml;
+  }
+
+  if (homeShell.root.parentElement !== els.mainCanvas) els.mainCanvas.replaceChildren(homeShell.root);
 }
 
 function renderTasksPage() {
@@ -616,7 +705,6 @@ function renderTasksPage() {
               <span style="color:${COLOR_MAP[status]}">${ICONS.status}</span>
               <span>${esc(status)}</span>
               <span class="list-group-count">${cards.length}</span>
-              <button type="button" class="icon-btn add-inline quiet-action" data-action="create-task" data-default-status="${esc(status)}" aria-label="新建${esc(status)}任务" data-tooltip="新建${esc(status)}任务">${ICONS.plus}</button>
             </header>
             ${cards.map(t => `
               <button type="button" class="board-card ${isSelected('task', t.id) ? 'is-selected' : ''}" data-select="task:${t.id}">
@@ -646,7 +734,6 @@ function renderTasksPage() {
           <span style="color:${COLOR_MAP[status]}">${ICONS.status}</span>
           <span>${esc(status)}</span>
           <span class="list-group-count">${total}</span>
-          <button type="button" class="icon-btn add-inline quiet-action" data-action="create-task" data-default-status="${esc(status)}" aria-label="在此分组新建任务" data-tooltip="新建${esc(status)}任务">${ICONS.plus}</button>
         </div>
         ${rows.map(t => `
           <button type="button" class="issue-row task-issue-row ${isSelected('task', t.id) ? 'is-selected' : ''}" data-select="task:${t.id}">
@@ -681,7 +768,6 @@ function renderReqPoolPage() {
           <span class="dot" style="--dot:${dotColor}"></span>
           <span>${esc(group)}</span>
           <span class="list-group-count">${total}</span>
-          <button type="button" class="icon-btn add-inline quiet-action" data-action="create-pool" aria-label="录入需求池" data-tooltip="录入需求池">${ICONS.plus}</button>
         </div>
         ${rows.map(p => `
           <div class="pool-row ${isSelected('pool', p.id) ? 'is-selected' : ''}">
@@ -695,7 +781,7 @@ function renderReqPoolPage() {
               </span>
             </button>
             ${p.status !== '已采纳'
-              ? `<button type="button" class="icon-btn primary-icon-btn" data-promote-pool="${p.id}" aria-label="转入正式需求" data-tooltip="转入正式需求">${ICONS.arrowRight}</button>`
+              ? `<button type="button" class="icon-btn primary-icon-btn" data-promote-pool="${p.id}" aria-label="纳入迭代" data-tooltip="纳入迭代">${ICONS.arrowRight}</button>`
               : `<span class="status-badge" style="color:var(--accent-green)">已转入</span>`}
           </div>
         `).join('')}
@@ -725,7 +811,6 @@ function renderRequirementsPage() {
               <span style="color:${COLOR_MAP[stage]}">${ICONS.status}</span>
               <span>${stage}</span>
               <span class="list-group-count">${cards.length}</span>
-              <button type="button" class="icon-btn add-inline quiet-action" data-action="create-req" data-default-stage="${stage}" aria-label="新建${stage}需求" data-tooltip="新建${stage}需求">${ICONS.plus}</button>
             </header>
             ${cards.map(r => `
               <button type="button" class="board-card ${isSelected('req', r.id) ? 'is-selected' : ''}" data-select="req:${r.id}">
@@ -755,7 +840,6 @@ function renderRequirementsPage() {
           <span style="color:${COLOR_MAP[stage]}">${ICONS.status}</span>
           <span>${stage}</span>
           <span class="list-group-count">${total}</span>
-          <button type="button" class="icon-btn add-inline quiet-action" data-action="create-req" data-default-stage="${stage}" aria-label="新建${stage}需求" data-tooltip="新建${stage}需求">${ICONS.plus}</button>
         </div>
         ${rows.map(r => `
           <button type="button" class="issue-row ${isSelected('req', r.id) ? 'is-selected' : ''}" data-select="req:${r.id}">
@@ -781,25 +865,35 @@ function groupedList(items, labels, field) {
   return [...groups].map(([label, rows]) => ({ label, rows: rows.filter(row => visible.has(row)), total: rows.length }));
 }
 
+let invoiceShell;
+
 function renderInvoicesPage(updateRowsOnly = false) {
   let list = integration?.filterItems(state.invoices, 'invoices') || state.invoices;
   if (state.activeView === 'out') list = list.filter(i => i.direction === '销项');
   if (state.activeView === 'in') list = list.filter(i => i.direction === '进项');
   if (state.filterValue !== '全部') list = list.filter(i => i.status === state.filterValue);
 
-  const rows = (integration?.pageRows(list) || list).map(inv => `
-    <button type="button" class="invoice-row ${isSelected('invoice', inv.id) ? 'is-selected' : ''}" data-select="invoice:${inv.id}">
-      <span class="issue-id">${esc(inv.id)}</span>
+  const row = (inv, number = inv.id, idHint = '') => `
+    <button type="button" class="invoice-row ${isSelected('invoice', inv.id) ? 'is-selected' : ''}" data-select="invoice:${esc(inv.id)}">
+      <span class="issue-id"${idHint ? ` title="${esc(idHint)}"` : ''}>${esc(number)}</span>
       <span class="issue-title"><strong>${esc(inv.listCompany ?? inv.company)}</strong> <span class="muted">· ${esc(inv.title)}</span></span>
       <span class="tag-pill">${esc(inv.invoiceType || inv.type || '—')}</span>
       <span class="amount-cell">${inv.amount == null ? "—" : fmtMoney(inv.amount)}</span>
       <span class="status-badge" style="color:${COLOR_MAP[inv.status]}"><span class="dot" style="--dot:${COLOR_MAP[inv.status]}"></span>${esc(inv.status)}</span>
       <span class="muted" style="font-size:var(--font-size-small);">${esc(inv.date)}</span>
     </button>
-  `).join('') || '<div style="padding:28px;text-align:center;color:var(--text-muted);">当前筛选条件下暂无发票记录</div>';
+  `;
+  const pageItems = integration?.pageRows(list) || list;
+  const rows = pageItems.map(inv =>
+    integration ? integration.invoiceEntry(inv, row) : row(inv)
+  ).join('') || '<div style="padding:28px;text-align:center;color:var(--text-muted);">当前筛选条件下暂无发票记录</div>';
 
   if (updateRowsOnly) {
-    els.mainCanvas.querySelector('[data-invoice-rows]').innerHTML = rows;
+    const box = els.mainCanvas.querySelector('[data-invoice-rows]');
+    if (box && invoiceShell?.lastRows !== rows) {
+      box.innerHTML = rows;
+      if (invoiceShell) invoiceShell.lastRows = rows;
+    }
     return;
   }
 
@@ -807,31 +901,61 @@ function renderInvoicesPage(updateRowsOnly = false) {
   const inTotal = state.invoices.filter(i => i.direction === '进项').reduce((s, i) => s + (i.amount ?? 0), 0);
   const pendingTotal = state.invoices.filter(i => i.recognitionFailed ?? (i.status === '待审核')).reduce((s, i) => s + (i.amount ?? 0), 0);
 
-  els.mainCanvas.innerHTML = `
-    <div class="invoice-summary">
-      <div class="invoice-stat">
-        <span>销项开票总额</span>
-        <strong>${fmtMoney(outTotal)}</strong>
+  if (!invoiceShell) {
+    const host = document.createElement('div');
+    host.innerHTML = `
+      <div class="invoice-summary">
+        <div class="invoice-stat">
+          <span>销项开票总额</span>
+          <strong data-inv-stat="out"></strong>
+        </div>
+        <div class="invoice-stat">
+          <span>进项收票总额</span>
+          <strong data-inv-stat="in"></strong>
+        </div>
+        <div class="invoice-stat">
+          <span>${integration ? '已识别发票' : '待审核发票金额'}</span>
+          <strong style="color:var(--accent-gold)" data-inv-stat="third"></strong>
+        </div>
       </div>
-      <div class="invoice-stat">
-        <span>进项收票总额</span>
-        <strong>${fmtMoney(inTotal)}</strong>
+      <div class="invoice-table-scroll"><div class="invoice-table"><div class="invoice-head-row">
+        <span>发票编号</span>
+        <span>往来单位 / 摘要</span>
+        <span>类型</span>
+        <span style="text-align:right">含税金额</span>
+        <span>状态</span>
+        <span>日期</span>
       </div>
-      <div class="invoice-stat">
-        <span>${integration ? '已识别发票' : '待审核发票金额'}</span>
-        <strong style="color:var(--accent-gold)">${integration ? `${state.invoices.filter(i => i.status === '已识别').length} 张` : fmtMoney(pendingTotal)}</strong>
-      </div>
-    </div>
-    <div class="invoice-table-scroll"><div class="invoice-table"><div class="invoice-head-row">
-      <span>发票编号</span>
-      <span>往来单位 / 摘要</span>
-      <span>类型</span>
-      <span style="text-align:right">含税金额</span>
-      <span>状态</span>
-      <span>日期</span>
-    </div>
-    <div data-invoice-rows>${rows}</div></div></div>
-  `;
+      <div data-invoice-rows></div></div></div>`;
+    const summary = host.children[0];
+    const scroll = host.children[1];
+    invoiceShell = {
+      summary,
+      scroll,
+      statOut: summary.querySelector('[data-inv-stat="out"]'),
+      statIn: summary.querySelector('[data-inv-stat="in"]'),
+      statThird: summary.querySelector('[data-inv-stat="third"]'),
+      rowsBox: scroll.querySelector('[data-invoice-rows]'),
+      footer: null,
+      lastRows: '',
+    };
+  }
+
+  invoiceShell.statOut.textContent = fmtMoney(outTotal);
+  invoiceShell.statIn.textContent = fmtMoney(inTotal);
+  invoiceShell.statThird.textContent = integration
+    ? `${state.invoices.filter(i => i.status === '已识别').length} 张`
+    : fmtMoney(pendingTotal);
+
+  if (invoiceShell.lastRows !== rows) {
+    invoiceShell.rowsBox.innerHTML = rows;
+    invoiceShell.lastRows = rows;
+  }
+
+  const children = invoiceShell.footer
+    ? [invoiceShell.summary, invoiceShell.scroll, invoiceShell.footer]
+    : [invoiceShell.summary, invoiceShell.scroll];
+  if (invoiceShell.summary.parentElement !== els.mainCanvas) els.mainCanvas.replaceChildren(...children);
 }
 
 function renderMainCanvas() {
@@ -866,9 +990,10 @@ function getSelectedRecord() {
 
 function renderInspector() {
   if (state.activeNav !== 'home') {
-    els.inspector.innerHTML = '';
+    if (els.inspector.firstChild) els.inspector.replaceChildren();
     return;
   }
+  if (integration && !integration.isReady?.()) return;
 
   const summaryGroups = integration?.summary() || {
     tasks: [
@@ -877,7 +1002,7 @@ function renderInspector() {
       ['已完成', state.tasks.filter(t => t.status === '已完成').length, '#7f86e8'],
     ],
     reqs: [
-      ['需求池待评估', state.reqPool.filter(p => p.status === '待评估').length, '#36b5c4'],
+      ['需求待纳入', state.reqPool.filter(p => p.status === '待评估').length, '#36b5c4'],
       ['设计 / 开发中', state.requirements.filter(r => ['设计中', '开发中'].includes(r.stage)).length, '#f1c015'],
       ['已上线需求', state.requirements.filter(r => r.stage === '已上线').length, '#48a66e'],
     ],
@@ -888,13 +1013,33 @@ function renderInspector() {
     ],
   };
 
+  const pendingText = `${state.tasks.filter(t => !(t.done ?? (t.status === '已完成'))).length + state.invoices.filter(i => i.recognitionFailed ?? (i.status === '待审核')).length} 项待处理`;
+  const summaryHtml = (summaryGroups[state.summaryTab] || []).map(([name, count, color]) => `
+    <div class="summary-row">
+      <span class="dot" style="--dot:${color}"></span>
+      <span>${esc(name)}</span>
+      <span class="end">${count}</span>
+    </div>
+  `).join('');
+
+  if (els.inspector.querySelector('.progress-chart')) {
+    const pendingNode = els.inspector.querySelector('[data-inspector-pending]');
+    if (pendingNode) pendingNode.textContent = pendingText;
+    for (const tab of els.inspector.querySelectorAll('[data-summary]')) {
+      tab.setAttribute('aria-pressed', String(state.summaryTab === tab.dataset.summary));
+    }
+    const list = els.inspector.querySelector('.summary-list');
+    if (list) list.innerHTML = summaryHtml;
+    return;
+  }
+
   els.inspector.innerHTML = `
     <details class="inspector-section" open>
       <summary class="inspector-toggle"><span>平台概览</span>${ICONS.chevDown}</summary>
       <dl class="prop-grid">
         <dt>当前周期</dt><dd>${ICONS.calendar}&nbsp;2026 Q4</dd>
         <dt>活跃成员</dt><dd><span class="avatar-dot">陈</span>&nbsp;4 人协作中</dd>
-        <dt>待办总数</dt><dd>${state.tasks.filter(t => !(t.done ?? (t.status === '已完成'))).length + state.invoices.filter(i => i.recognitionFailed ?? (i.status === '待审核')).length} 项待处理</dd>
+        <dt>待办总数</dt><dd data-inspector-pending>${pendingText}</dd>
       </dl>
     </details>
     <details class="inspector-section" open>
@@ -924,13 +1069,7 @@ function renderInspector() {
         <button type="button" data-summary="invoices" aria-pressed="${state.summaryTab === 'invoices'}" aria-label="发票统计" data-tooltip="发票统计">${ICONS.invoice}</button>
       </div>
       <div class="summary-list">
-        ${(summaryGroups[state.summaryTab] || []).map(([name, count, color]) => `
-          <div class="summary-row">
-            <span class="dot" style="--dot:${color}"></span>
-            <span>${esc(name)}</span>
-            <span class="end">${count}</span>
-          </div>
-        `).join('')}
+        ${summaryHtml}
       </div>
     </div>
   `;
@@ -962,7 +1101,7 @@ function renderDetailDrawer(origin) {
   }
 
   const d = sel.data;
-  const typeLabel = { task: '任务详情', pool: '需求池详情', req: '需求详情', invoice: '发票详情' }[sel.type] || '详情';
+  const typeLabel = { task: '任务详情', pool: '需求详情', req: '需求详情', invoice: '发票详情' }[sel.type] || '详情';
   const closeBtn = `<button type="button" class="icon-btn" data-action="clear-selection" aria-label="关闭抽屉" data-tooltip="关闭抽屉 (Esc)" data-tooltip-pos="bottom">×</button>`;
   let extraAction = '';
   let bodyHtml = '';
@@ -979,11 +1118,11 @@ function renderDetailDrawer(origin) {
         <dt>优先级</dt><dd><button type="button" class="inline-chip" data-edit="task-priority" data-tooltip="点击修改优先级"><span class="dot" style="--dot:${COLOR_MAP[d.priority]}"></span> ${esc(d.priority)}</button></dd>
         <dt>负责人</dt><dd><button type="button" class="inline-chip" data-edit="task-owner" data-tooltip="点击更换负责人"><span class="avatar-dot">${esc(d.owner[0])}</span> ${esc(d.owner)}</button></dd>
         <dt>排期范围</dt><dd>${ICONS.calendar}&nbsp;${fmtShortDate(d.startDate)} ~ ${fmtShortDate(d.endDate)}</dd>
-        <dt>关联需求</dt><dd><span class="issue-id">${esc(d.reqId)}</span></dd>
+        <dt>关联需求</dt><dd data-work-source><span class="issue-id">${esc(d.reqId)}</span></dd>
       </dl>`;
   } else if (sel.type === 'pool') {
     if (d.status !== '已采纳') {
-      extraAction = `<button type="button" class="icon-btn primary-icon-btn" data-promote-pool="${d.id}" aria-label="转入正式需求" data-tooltip="转入正式需求" data-tooltip-pos="bottom">${ICONS.arrowRight}</button>`;
+      extraAction = `<button type="button" class="icon-btn primary-icon-btn" data-promote-pool="${d.id}" aria-label="纳入迭代" data-tooltip="纳入迭代" data-tooltip-pos="bottom">${ICONS.arrowRight}</button>`;
     }
     bodyHtml = `
       <div class="drawer-title">${esc(d.title)}</div>
@@ -1010,7 +1149,7 @@ function renderDetailDrawer(origin) {
         <dt>优先级</dt><dd><button type="button" class="inline-chip" data-edit="req-priority" data-tooltip="点击修改优先级"><span class="dot" style="--dot:${COLOR_MAP[d.priority]}"></span> ${esc(d.priority)}</button></dd>
         <dt>负责人</dt><dd><button type="button" class="inline-chip" data-edit="req-owner" data-tooltip="点击更换负责人"><span class="avatar-dot">${esc(d.owner[0])}</span> ${esc(d.owner)}</button></dd>
         <dt>排期范围</dt><dd>${ICONS.calendar}&nbsp;${fmtShortDate(d.startDate)} ~ ${fmtShortDate(d.endDate)}</dd>
-        <dt>所属模块</dt><dd>${esc(d.module)} · ${esc(d.release)}</dd>
+        <dt>所属模块</dt><dd data-work-version>${esc(d.module)} · ${esc(d.release)}</dd>
         <dt>推进进度</dt><dd><span class="progress-mini"><span class="progress-track"><span class="progress-fill" style="width:${d.progress}%"></span></span>${d.progress}%</span></dd>
       </dl>`;
   } else if (sel.type === 'invoice') {
@@ -1051,6 +1190,7 @@ const shellMotionEase = 'cubic-bezier(.22, .7, .24, 1)';
 const navMotions = new Map();
 let sidebarMotionTimer;
 let routeMotion;
+let routeMotionIsReusable = false;
 let routeMotionRequested = false;
 let paintedMotionRoute;
 
@@ -1108,6 +1248,30 @@ function signalRouteMotion(pointer) {
   queueMicrotask(() => { routeMotionRequested = false; });
 }
 
+function stopRouteMotion() {
+  if (!routeMotion) return;
+  routeMotion.cancel();
+  if (routeMotionIsReusable) routeMotion.effect.target = null;
+  else routeMotion = undefined;
+}
+
+function animateWorkspace(pane) {
+  const keyframes = [{ opacity: .78 }, { opacity: 1 }];
+  const timing = { duration: 135, easing: shellMotionEase };
+  if (!routeMotion && globalThis.Animation && globalThis.KeyframeEffect) {
+    const effect = new KeyframeEffect(null, keyframes, timing);
+    routeMotion = new Animation(effect, document.timeline);
+    routeMotionIsReusable = true;
+    routeMotion.onfinish = () => {
+      if (routeMotion.playState === 'finished') stopRouteMotion();
+    };
+  }
+  if (routeMotionIsReusable) {
+    routeMotion.effect.target = pane;
+    routeMotion.play();
+  } else routeMotion = pane.animate(keyframes, timing);
+}
+
 function finishWorkspaceMotion() {
   const section = els.mainCanvas.querySelector('[data-settings-group], [data-basic-group], [data-calendar-mode]');
   const part = section?.dataset;
@@ -1115,19 +1279,19 @@ function finishWorkspaceMotion() {
   if (location === paintedMotionRoute) return;
   const before = paintedMotionRoute;
   paintedMotionRoute = location;
-  routeMotion?.cancel();
+  stopRouteMotion();
   if (!before || !routeMotionRequested || !els.mainCanvas.animate) return;
   // Keep the toolbar, selection and scroll geometry fixed. A small fade of
   // the replaced pane is enough to bridge a fast, interactive route change.
   const pane = section ?? els.mainCanvas;
-  routeMotion = pane.animate([{ opacity: .78 }, { opacity: 1 }], { duration: 135, easing: shellMotionEase });
+  animateWorkspace(pane);
 }
 
 reducedShellMotion.addEventListener('change', () => {
   if (!reducedShellMotion.matches) return;
   useSidebarMotion(false);
   settleNavMotion();
-  routeMotion?.cancel();
+  stopRouteMotion();
 });
 
 function renderAll() {
@@ -1138,6 +1302,26 @@ function renderAll() {
   saveLocation();
   if (activeMenu) closeMenu(true);
   integration?.beforeRender();
+  // After capturing scroll and disposing listeners, release the outgoing heavy
+  // tree explicitly. Replacing only its outer shell left DOM nodes allocated
+  // across repeated native WebKit navigations.
+  stopRouteMotion();
+  if (invoiceShell && !invoiceShell.footer) {
+    const footer = els.mainCanvas.querySelector(':scope > .invoice-footer');
+    if (footer) invoiceShell.footer = footer;
+  }
+  const outgoingView = els.mainCanvas.querySelector('.gantt-scroller, .time-calendar, .list-view, .pool-card-grid, .iteration-board-host');
+  if (outgoingView) {
+    // Break links within the removed view, not only at its outer boundary.
+    const pending = [outgoingView];
+    while (pending.length) {
+      const element = pending.pop();
+      for (let child = element.firstElementChild; child; child = child.nextElementSibling) {
+        if (child.firstChild) pending.push(child);
+      }
+      element.replaceChildren();
+    }
+  }
   hideTooltip();
   renderSidebarState();
   renderHeaderState();
@@ -1179,24 +1363,42 @@ function applyLocation(location) {
   renderAll();
 }
 
-function navigateTo(nav, pushHistory = true, view) {
+function withNavigation(nav, proceed) {
+  if (integration?.guardNavigation) integration.guardNavigation(nav, proceed);
+  else proceed();
+}
+
+function navigateTo(nav, pushHistory = true, view, onNavigate) {
   if (!MODULES[nav]) return;
-  saveLocation();
-  const next = { nav, view: view || integration?.preferredView(nav) || MODULES[nav].views[0].id, filter: '全部' };
-  const current = navigationHistory[historyIndex];
-  if (pushHistory && (current.nav !== next.nav || current.view !== next.view)) {
-    navigationHistory.splice(++historyIndex, navigationHistory.length, next);
-  }
-  applyLocation(next);
+  withNavigation(nav, () => {
+    saveLocation();
+    const next = { nav, view: view || integration?.preferredView(nav) || MODULES[nav].views[0].id, filter: '全部' };
+    const current = navigationHistory[historyIndex];
+    if (pushHistory && (current.nav !== next.nav || current.view !== next.view)) {
+      navigationHistory.splice(++historyIndex, navigationHistory.length, next);
+      if (navigationHistory.length > 100) {
+        const overflow = navigationHistory.length - 100;
+        navigationHistory.splice(0, overflow);
+        historyIndex = Math.max(0, historyIndex - overflow);
+      }
+    }
+    applyLocation(next);
+    if (onNavigate) {
+      if (integration?.afterNavigation) integration.afterNavigation(onNavigate);
+      else onNavigate();
+    }
+  });
 }
 
 function moveHistory(offset) {
-  saveLocation();
   const index = historyIndex + offset;
-  if (navigationHistory[index]) {
+  const target = navigationHistory[index];
+  if (!target) return;
+  withNavigation(target.nav, () => {
+    saveLocation();
     historyIndex = index;
-    applyLocation(navigationHistory[index]);
-  }
+    applyLocation(target);
+  });
 }
 
 function promotePoolItem(poolId) {
@@ -1218,7 +1420,7 @@ function promotePoolItem(poolId) {
     endDate: '2026-12-16',
     desc: item.desc,
   });
-  showToast(`已将 ${item.id} 转入正式需求 ${nextId}`);
+  showToast(`已将 ${item.id} 纳入迭代 ${nextId}`);
   renderAll();
 }
 
@@ -1262,14 +1464,14 @@ function openCreatePoolModal() {
   if (integration) return integration.create('pool');
   els.modal.innerHTML = `
     <form method="dialog" id="m-form">
-      <div class="modal-header"><span>录入需求池</span><button type="button" class="icon-btn" data-close-modal aria-label="关闭" data-tooltip="关闭">×</button></div>
+      <div class="modal-header"><span>录入需求</span><button type="button" class="icon-btn" data-close-modal aria-label="关闭" data-tooltip="关闭">×</button></div>
       <div class="modal-body">
         <label>原始需求标题<input name="title" required placeholder="描述业务诉求或客户反馈…"></label>
         <label>需求来源<select name="source"><option>大客户部</option><option>财务部</option><option>研发团队</option><option>运营团队</option></select></label>
         <label>优先级<select name="priority"><option>紧急</option><option selected>高</option><option>中</option><option>低</option></select></label>
         <label>补充说明<textarea name="desc" rows="3" placeholder="可选：背景与预期价值"></textarea></label>
       </div>
-      <div class="modal-footer"><button type="button" class="ghost-btn" data-close-modal>取消</button><button type="submit" class="primary-btn">录入需求池</button></div>
+      <div class="modal-footer"><button type="button" class="ghost-btn" data-close-modal>取消</button><button type="submit" class="primary-btn">录入需求</button></div>
     </form>`;
   els.modal.showModal();
   els.modal.querySelector('[name="title"]').focus();
@@ -1282,7 +1484,7 @@ function openCreatePoolModal() {
       priority: String(fd.get('priority')), status: '待评估', submitter: '当前用户', date: '今天', desc: String(fd.get('desc')).trim(),
     });
     els.modal.close();
-    showToast(`已录入需求池 ${id}`);
+    showToast(`已录入需求 ${id}`);
     renderAll();
   });
 }
@@ -1362,10 +1564,10 @@ function openCommandPalette() {
     { label: '前往：主页', hint: '导航', run: () => navigateTo('home') },
     { label: '前往：任务（甘特图）', hint: '甘特图', run: () => navigateTo('tasks', true, 'gantt') },
     { label: '前往：需求（甘特图）', hint: '甘特图', run: () => navigateTo('requirements', true, 'gantt') },
-    { label: '前往：需求池', hint: '需求', run: () => navigateTo('req-pool') },
+    { label: '前往：需求', hint: '需求', run: () => navigateTo('req-pool') },
     { label: '前往：发票', hint: '财务', run: () => navigateTo('invoices') },
     { label: '新建任务', hint: '创建', run: () => openCreateTaskModal() },
-    { label: '录入需求池', hint: '创建', run: () => openCreatePoolModal() },
+    { label: '录入需求', hint: '创建', run: () => openCreatePoolModal() },
     { label: '新建正式需求', hint: '创建', run: () => openCreateReqModal() },
     { label: '新增发票记录', hint: '创建', run: () => openCreateInvoiceModal() },
     { label: '折叠 / 展开左侧导航栏', hint: '[', run: () => { state.sidebarCollapsed = !state.sidebarCollapsed; renderSidebarState(); } },
@@ -1391,14 +1593,31 @@ function openCommandPalette() {
   paint();
   input.focus();
 
+  let searchGeneration = 0;
+  let searchTimer;
+  els.modal.addEventListener('close', () => { searchGeneration++; clearTimeout(searchTimer); }, { once:true });
   input.addEventListener('input', () => {
     const q = input.value.trim().toLowerCase();
+    const thisSearch = ++searchGeneration;
+    clearTimeout(searchTimer);
     filtered = commands.filter(c => q ? c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q) : !c.result).slice(0, 30);
     idx = 0;
     paint();
+    if (!q || !integration?.searchCommands) return;
+    searchTimer = setTimeout(async () => {
+      try {
+        const rows = await integration.searchCommands(q);
+        if (thisSearch !== searchGeneration || !input.isConnected || !els.modal.open) return;
+        filtered = [...filtered, ...rows].slice(0, 30);
+        paint();
+      } catch {
+        // Navigation actions remain usable when local record search is unavailable.
+      }
+    }, 180);
   });
   input.addEventListener('keydown', e => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); idx = (idx + 1) % Math.max(1, filtered.length); paint(); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); els.modal.close(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); idx = (idx + 1) % Math.max(1, filtered.length); paint(); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); idx = (idx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length); paint(); }
     else if (e.key === 'Enter' && filtered[idx]) { e.preventDefault(); els.modal.close(); filtered[idx].run(); }
   });
@@ -1424,14 +1643,6 @@ function dismissDetailOnBlank(target) {
   clearSelection();
   return true;
 }
-
-// A native window drag can take over before the normal click is dispatched.
-document.addEventListener('pointerdown', event => {
-  if (window.isTauri && event.button === 0 &&
-      event.target.matches('[data-tauri-drag-region]:not([data-tauri-drag-region="false"])')) {
-    dismissDetailOnBlank(event.target);
-  }
-}, true);
 
 document.addEventListener('click', e => {
   hideTooltip();
@@ -1483,7 +1694,7 @@ document.addEventListener('click', e => {
     return;
   }
 
-  const card = e.target.closest(':is(.board-host, .pool-card-grid) .work-card');
+  const card = e.target.closest(':is(.board-host, .pool-card-grid) .work-card:not(.iteration-card)');
   if (card && !e.target.closest('button, a')) {
     card.querySelector('[data-action^="work-open:"]').click();
     return;
@@ -1492,6 +1703,13 @@ document.addEventListener('click', e => {
   const selectEl = e.target.closest('[data-select]');
   if (selectEl) {
     const [type, id] = selectEl.dataset.select.split(':');
+    if (integration && state.activeNav === 'home') {
+      const page = {task:'tasks',pool:'req-pool',req:'requirements',invoice:'invoices'}[type];
+      if (page) return navigateTo(page, true, undefined, () => {
+        if (type === 'invoice') integration.handle(`invoice-open:${id}`);
+        else { state.selected = { type, id }; renderAll(); }
+      });
+    }
     if (type === 'invoice' && integration) return integration.handle(`invoice-open:${id}`, selectEl);
     state.selected = { type, id };
     renderAll();
@@ -1578,7 +1796,7 @@ document.addEventListener('click', e => {
       else if (state.activeNav === 'invoices') openCreateInvoiceModal();
       else openMenu(actionBtn, [
         ['新建任务', () => openCreateTaskModal()],
-        ['录入需求池', () => openCreatePoolModal()],
+        ['录入需求', () => openCreatePoolModal()],
         ['新建正式需求', () => openCreateReqModal()],
         ['新增发票记录', () => openCreateInvoiceModal()],
       ]);

@@ -1,7 +1,7 @@
 import { call } from '../core/api.js';
 import { openFilter, exactFilter, matches, rangeFilter, textFilter } from '../core/forms.js';
 import { PAGE_SIZE } from '../core/pagination.js';
-import { button, empty, esc, head, icon, optionButtons, problemText, say, table, tag, today, toDate } from '../core/ui.js';
+import { button, empty, esc, head, icon, optionButtons, problemText, say, select, table, tag, today, toDate } from '../core/ui.js';
 import { connectBoardResize } from './board-resize.js';
 import { createCalendar } from './calendar.js';
 import { connectCalendar, timeText } from './calendar-drag.js';
@@ -89,6 +89,7 @@ export function workWorkspace(store, redraw, navigate) {
   }
 
   function columnWidths(page, board = store.preferences.board || {}) {
+    if (page === 'iteration') return board.iterationWidths ?? {};
     return (page === 'req' ? board.requirementWidths : undefined) ?? board.widths ?? {};
   }
 
@@ -109,6 +110,7 @@ export function workWorkspace(store, redraw, navigate) {
       await saveBoard(config => {
         const widths = { ...columnWidths(page, config), [id]: width };
         const minimums = { ...config.minimums, [page]: { ...config.minimums?.[page], [id]: minimum } };
+        if (page === 'iteration') return { ...config, iterationWidths: widths, minimums };
         return page === 'task'
           ? { ...config, widths, minimums, requirementWidths: columnWidths('req', config) }
           : { ...config, requirementWidths: widths, minimums };
@@ -127,11 +129,11 @@ export function workWorkspace(store, redraw, navigate) {
     plan: 'blue', review: 'violet', develop: 'teal', test: 'amber', release: 'green', closed: 'rose',
   }));
 
-  function board(page, items, { columns = stages, selectedId, addRequirements = false } = {}) {
+  function board(page, items, { columns = stages, selectedId, addRequirements = false, fixed = false, renderCard = card, addLabel } = {}) {
     boardItems.clear();
     const config = store.preferences.board || {};
     const available = page === 'task' ? taskStatuses() : columns;
-    const picked = selectedColumnIds(page, available);
+    const picked = fixed ? available.map(([id])=>id) : selectedColumnIds(page, available);
     const order = new Map(available.map(([id], index) => [id, index]));
     const statuses = available.filter(([id]) => picked.includes(id));
     if (!statuses.length) return empty('暂无显示的看板列', button('work-columns', '显示看板列', 'sliders'));
@@ -139,25 +141,27 @@ export function workWorkspace(store, redraw, navigate) {
     const itemsByStatus = new Map(statuses.map(([id]) => [id, []]));
     for (const item of items) itemsByStatus.get(item.fields.status || '')?.push(item);
     // Keep automatic columns sized independently when a neighbor is resized.
-    const autoWidth = `calc((100% - ${statuses.length - 1} * var(--board-gap)) * 1.15 / ${statuses.length})`;
+    // Iterations use the task board's natural card width, but retain separate custom widths.
+    const taskColumnCount = page === 'iteration' ? taskStatuses().filter(([id]) => selectedColumnIds('task').includes(id)).length : 0;
+    const widthCount = taskColumnCount || statuses.length;
+    const autoWidth = `calc((100% - ${widthCount - 1} * var(--board-gap)) * 1.15 / ${widthCount})`;
     return `<div class="board" data-board="${page}" style="--auto-col-width:${autoWidth}">${statuses.map(([id, label]) => {
       const groupItems = itemsByStatus.get(id);
       const tone = knownLaneTones.get(id) || lanePalette[order.get(id) % lanePalette.length];
       const key = page + ':' + id;
       const limit = shown.get(key) || PAGE_SIZE;
-      boardItems.set(key, { records: groupItems, selectedId });
+      boardItems.set(key, { records: groupItems, selectedId, renderCard });
       const width = Number(widths[id]);
       const columnStyle = Number.isFinite(width) && width > 0 ? ` style="--col-width:${width}px"` : '';
       const minimum = Number(config.minimums?.[page]?.[id]) || 0;
-      const add = page === 'req' && (!addRequirements || !id) ? '' : button('work-add:' + id, `在「${label}」新建${page === 'task' ? '任务' : '需求'}`, 'plus', { plain: true, quiet: true });
       return `<section class="board-column" data-column="${esc(id)}" data-lane-tone="${tone}"${columnStyle}>
         <header class="board-column-head">
-          <h3 title="${esc(label)}">${esc(label)}</h3><span class="count">${groupItems.length}</span>${add}
+          <h3 title="${esc(label)}">${esc(label)}</h3><span class="count">${groupItems.length}</span>
           <button type="button" class="board-column-resize" data-action="work-resize:${esc(id)}" data-min-width="${minimum}"
             title="拖动调整列宽" aria-label="调整「${esc(label)}」列宽" aria-keyshortcuts="ArrowLeft ArrowRight"></button>
         </header>
         <div class="column-scroll" data-column-scroll="${esc(key)}" data-remaining="${Math.max(0, groupItems.length - limit)}">
-          ${groupItems.length ? groupItems.slice(0, limit).map(item => card(item, selectedId)).join('') : '<p class="column-empty">暂无卡片</p>'}
+          ${groupItems.length ? groupItems.slice(0, limit).map(item => renderCard(item, selectedId)).join('') : '<p class="column-empty">暂无卡片</p>'}
           ${groupItems.length > limit ? button('work-more:' + key, '加载更多卡片', 'down') : ''}
         </div></section>`;
     }).join('')}</div>`;
@@ -171,7 +175,7 @@ export function workWorkspace(store, redraw, navigate) {
     const start = shown.get(key) || PAGE_SIZE;
     const end = Math.min(start + PAGE_SIZE, items.records.length);
     const previous = more.previousElementSibling;
-    more.insertAdjacentHTML('beforebegin', items.records.slice(start, end).map(item => card(item, items.selectedId)).join(''));
+    more.insertAdjacentHTML('beforebegin', items.records.slice(start, end).map(item => items.renderCard(item, items.selectedId)).join(''));
     shown.set(key, end);
     const remaining = items.records.length - end;
     column.dataset.remaining = remaining;
@@ -238,13 +242,19 @@ export function workWorkspace(store, redraw, navigate) {
 
   function open(id, origin, options) {
     const record = store.get(id);
-    if (record) editWork(store, { kind: record.kind, record, origin, onOpen: open, ...options });
+    if (!record) return;
+    if (record.fields?._slimDescription) {
+      void store.hydrate(id).then(full => {
+        if (full) editWork(store, { kind: full.kind, record: full, origin, onOpen: open, ...options });
+      });
+      return;
+    }
+    editWork(store, { kind: record.kind, record, origin, onOpen: open, ...options });
   }
 
   function inspectorSelect(record, property, label, options, current) {
-    return `<label class="inspector-property"><span>${label}</span>
-      <select name="inspector-${property}" data-work-property="${property}" data-record="${esc(record.id)}">${options.map(([value, name]) =>
-        `<option value="${esc(value)}"${value === current ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select></label>`;
+    return `<div class="inspector-property inspector-select"><span>${label}</span>
+      ${select(label, `inspector-${property}`, current, options, `data-work-property="${property}" data-record="${esc(record.id)}"`)}</div>`;
   }
 
   function renderInspector(workPage) {
@@ -375,6 +385,7 @@ export function workWorkspace(store, redraw, navigate) {
   function capture(root) {
     cancelDrag?.();
     cancelDrag = null;
+    for (const calendar of Object.values(calendars)) calendar.disconnect();
     calendarScroll(root);
     const timeline = root.querySelector('.gantt');
     timelineScroll = timeline ? [timeline.scrollLeft, timeline.scrollTop] : [0, 0];
@@ -384,7 +395,7 @@ export function workWorkspace(store, redraw, navigate) {
     for (const col of board.querySelectorAll('[data-column-scroll]')) scroll.set(col.dataset.columnScroll, col.scrollTop);
   }
 
-  function connect(root, { inspector = true, calendarOnly = false } = {}) {
+  function connect(root, { inspector = true, calendarOnly = false, onBoardMove } = {}) {
     const workPage = root.querySelector('.work-page');
     if (workPage && inspector) renderInspector(workPage);
     calendarScroll(root, true);
@@ -400,9 +411,10 @@ export function workWorkspace(store, redraw, navigate) {
         event.preventDefault();
         calendar.scrollLeft += distance;
       }, { passive: false });
-      if (calendar.querySelector('[data-calendar-task]')) {
-        cancelDrag = connectCalendar(calendar, id => !moving.has(id), saveCalendarSlot);
-      }
+      const virtual = calendars[calendar.closest('[data-work-page]').dataset.workPage].connectWindow(calendar);
+      const disableDrag = calendar.querySelector('[data-calendar-task]') || virtual
+        ? connectCalendar(calendar, id => !moving.has(id), saveCalendarSlot, virtual) : undefined;
+      cancelDrag = () => { disableDrag?.(); virtual?.dispose(); };
       return;
     }
     if (calendarOnly) return;
@@ -411,9 +423,10 @@ export function workWorkspace(store, redraw, navigate) {
       timeline.scrollTo(...timelineScroll);
       cancelDrag = connectGantt(timeline, () => scheduling, async (id, days) => {
         scheduling = true;
+        const origin = store.requestedScope;
         try {
           const changed = await call('move_schedule', { id, days });
-          await store.load();
+          await store.loadIfActive(origin);
           say(changed > 1 ? `已调整 ${changed} 项排期` : changed ? '已更新排期' : '排期受前置依赖限制');
         } catch (error) { say(problemText(error)); }
         finally { scheduling = false; }
@@ -421,6 +434,8 @@ export function workWorkspace(store, redraw, navigate) {
     }
     const board = root.querySelector('[data-board]');
     if (!board) return;
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
     let drag;
     let targetColumn;
     let scrollFrame = 0;
@@ -463,7 +478,7 @@ export function workWorkspace(store, redraw, navigate) {
 
     const cancelResize = connectBoardResize(board, () => !!drag || savingColumnWidth,
       (id, width, minimum) => saveColumnWidth(board.dataset.board, id, width, minimum));
-    cancelDrag = () => { endDrag(); cancelResize(); };
+    cancelDrag = () => { listeners.abort(); endDrag(); cancelResize(); };
     board.scrollLeft = scroll.get(board.dataset.board) || 0;
     for (const col of board.querySelectorAll('[data-column-scroll]')) {
       col.scrollTop = scroll.get(col.dataset.columnScroll) || 0;
@@ -471,17 +486,17 @@ export function workWorkspace(store, redraw, navigate) {
         if (!drag?.preview && !board.classList.contains('resizing-columns') && Number(col.dataset.remaining) && col.scrollTop > 0 && col.scrollHeight - col.clientHeight - col.scrollTop < 96) {
           appendColumnCards(col);
         }
-      }, { passive: true });
+      }, { ...options, passive: true });
     }
     board.addEventListener('pointerdown', event => {
       if (drag || board.classList.contains('resizing-columns') || event.button !== 0 || !event.isPrimary || event.pointerType === 'touch') return;
       const card = event.target.closest('[data-movable]');
-      if (!card || moving.has(card.dataset.dragId) || event.target.closest('button:not(.link-button, .board-card)')) return;
+      if (!card || moving.has(card.dataset.dragId) || event.target.closest('summary, button:not(.link-button, .board-card)')) return;
       drag = { card, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY };
-    });
+    }, options);
     board.addEventListener('pointerleave', () => {
       if (drag && !drag.preview) endDrag();
-    });
+    }, options);
     board.addEventListener('pointermove', event => {
       if (event.pointerId !== drag?.pointerId) return;
       if (!(event.buttons & 1)) return endDrag();
@@ -512,29 +527,36 @@ export function workWorkspace(store, redraw, navigate) {
       drag.preview.style.transform = `translate3d(${x - drag.offsetX}px, ${y - drag.offsetY}px, 0)`;
       highlight(columnAt(x, y));
       if (!scrollFrame) scrollFrame = requestAnimationFrame(scrollBoard);
-    });
+    }, options);
     board.addEventListener('lostpointercapture', event => {
       if (event.pointerId === drag?.pointerId) endDrag();
-    });
+    }, options);
     board.addEventListener('pointercancel', event => {
       if (event.pointerId === drag?.pointerId) endDrag();
-    });
+    }, options);
     board.addEventListener('pointerup', event => {
       if (event.pointerId !== drag?.pointerId) return;
       const column = drag.preview && columnAt(event.clientX, event.clientY);
       const id = drag.card.dataset.dragId;
       endDrag();
       if (!column) return;
+      if (onBoardMove) {
+        moving.add(id);
+        void Promise.resolve().then(() => onBoardMove(id, column.dataset.column, column.querySelector('.board-column-head button')))
+          .catch(error => say(problemText(error))).finally(() => moving.delete(id));
+        return;
+      }
       const item = store.get(id);
       if (!item || (item.fields.status || '') === column.dataset.column) return;
       const next = stageFor(item.kind, column.dataset.column, today(), item.fields);
       moving.add(id);
       void store.save(item.kind, next, id).catch(error => say(problemText(error))).finally(() => moving.delete(id));
-    });
+    }, options);
   }
 
   return {
     render, open, capture, connect, closeInspector, changeProperty, definitions, taskStatuses,
+    clearBoardItems() { boardItems.clear(); },
     configureColumns, columnWidths, renderCard: card, renderBoard: board, renderCalendar(page, items) { return calendars[page].render(items); },
     calendarAction(page, key, value, origin) { return calendars[page].action(key, value, origin); },
     createTask(origin) { editWork(store, { kind: 'task', origin, onOpen: open }); },
@@ -577,9 +599,10 @@ export function workWorkspace(store, redraw, navigate) {
       if (key === 'work-columns' && views[page] === 'board') configureColumns(page, undefined, origin);
       if (key === 'work-more') appendColumnCards(origin?.closest('[data-column-scroll]'));
       if (key === 'work-convert') {
+        const origin = store.requestedScope;
         const id = await call('convert_requirement', { id: value });
-        await store.load();
-        open(id);
+        await store.loadIfActive(origin);
+        if (store.requestedScope === origin) open(id);
       }
       if (key === 'work-complete') {
         const item = store.get(value);

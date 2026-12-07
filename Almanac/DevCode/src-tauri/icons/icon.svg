@@ -1,36 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <title>Almanac</title>
+  <title>相扣的原型组件</title>
   <defs>
-    <linearGradient id="case" x2=".85" y2="1">
-      <stop stop-color="#323137"/>
-      <stop offset=".56" stop-color="#212126"/>
-      <stop offset="1" stop-color="#151519"/>
+    <linearGradient id="blue" x1="275" y1="304" x2="555" y2="720" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5367eb"/>
+      <stop offset="1" stop-color="#3548c7"/>
     </linearGradient>
-    <linearGradient id="rim" x2="0" y2="1">
-      <stop stop-color="#646168"/>
-      <stop offset=".5" stop-color="#3e3c43"/>
-      <stop offset="1" stop-color="#27262c"/>
+    <linearGradient id="teal" x1="500" y1="302" x2="760" y2="704" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#26a793"/>
+      <stop offset="1" stop-color="#0e7d71"/>
     </linearGradient>
-    <linearGradient id="left-page" x2=".55" y2="1">
-      <stop stop-color="#fff2cc"/>
-      <stop offset="1" stop-color="#e9b662"/>
-    </linearGradient>
-    <linearGradient id="right-page" x2=".6" y2="1">
-      <stop stop-color="#f9db9c"/>
-      <stop offset="1" stop-color="#d89b46"/>
-    </linearGradient>
-    <linearGradient id="page-edges" x2="0" y2="1">
-      <stop stop-color="#e6b664"/>
-      <stop offset="1" stop-color="#b97735"/>
-    </linearGradient>
-    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%" color-interpolation-filters="sRGB">
-      <feGaussianBlur stdDeviation="14"/>
-    </filter>
   </defs>
-  <rect x="103" y="104" width="818" height="824" rx="188" fill="#0a080c" opacity=".44" filter="url(#shadow)"/>
-  <rect x="100" y="88" width="824" height="824" rx="192" fill="url(#case)"/>
-  <rect x="102" y="90" width="820" height="820" rx="190" fill="none" stroke="url(#rim)" stroke-width="4"/>
-  <path fill="url(#left-page)" d="M492 266Q496 259 502 256V388L411 551Q457 552 502 579V655Q438 614 371 621L320 712H249Q237 712 243 702Z"/>
-  <path fill="url(#right-page)" d="M532 266Q528 259 522 256V388L613 551Q567 552 522 579V655Q586 614 653 621L704 712H775Q787 712 781 702Z"/>
-  <path fill="url(#page-edges)" d="M355 700Q435 692 502 733V775Q437 735 330 746ZM669 700Q589 692 522 733V775Q587 735 694 746Z"/>
+  <rect x="100" y="100" width="824" height="824" rx="222" fill="#fff"/>
+  <rect x="102" y="102" width="820" height="820" rx="220" fill="none" stroke="#dfe3eb" stroke-width="4"/>
+  <g transform="rotate(-17 512 512)">
+    <path fill="url(#blue)" d="M352 304H426C464 304 494 334 494 372V405C494 419 500 427 515 427C553 427 584 458 584 496S553 565 515 565C500 565 494 573 494 587V637C494 683 457 720 411 720H352C306 720 269 683 269 637V387C269 341 306 304 352 304Z"/>
+    <path fill="url(#teal)" d="M607 304H672C718 304 755 341 755 387V637C755 683 718 720 672 720H610C564 720 527 683 527 637V613C527 601 531 595 543 591C588 579 621 541 621 496S588 413 543 401C531 397 527 391 527 379C527 337 562 304 607 304Z"/>
+  </g>
 </svg>

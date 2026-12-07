@@ -10,8 +10,8 @@
 <body>
   <div id="app" class="app-shell">
     <!-- 顶部窗口栏：导航收展与前进后退 -->
-    <header class="shell-topbar" data-tauri-drag-region>
-      <div class="topbar-left" data-tauri-drag-region>
+    <header class="shell-topbar" data-tauri-drag-region="deep">
+      <div class="topbar-left">
         <button type="button" class="icon-btn" data-action="toggle-sidebar" aria-label="折叠/展开侧边栏" data-tooltip="折叠/展开侧边栏 ( [ )" data-tooltip-pos="bottom">
           <svg class="ico" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg>
         </button>
@@ -54,16 +54,16 @@
           </button>
         </div>
 
-        <!-- 需求模块分组：需求池、需求 -->
+        <!-- 需求模块分组：需求、迭代 -->
         <details class="nav-group" open>
           <summary aria-label="需求">
             <span class="nav-group-title">需求</span>
             <svg class="ico chev" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg>
           </summary>
           <div class="nav-group-items">
-            <button type="button" class="nav-item" data-nav="req-pool" data-tooltip="需求池" data-tooltip-pos="right">
+            <button type="button" class="nav-item" data-nav="req-pool" data-tooltip="需求" data-tooltip-pos="right">
               <svg class="ico" viewBox="0 0 24 24"><path d="M4 12 7 5h10l3 7v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zm0 0h4l1.5 2.5h5L16 12h4"/></svg>
-              <span class="nav-label">需求池</span>
+              <span class="nav-label">需求</span>
               <span class="nav-badge" id="badge-req-pool">0</span>
             </button>
             <button type="button" class="nav-item" data-nav="requirements" data-tooltip="需求" data-tooltip-pos="right">
@@ -94,8 +94,8 @@
     <!-- 主工作区 -->
     <main class="work-frame" aria-label="主工作区">
       <!-- 顶部位置与操作栏（纯图标按钮 + 悬停文字提示） -->
-      <div class="location-bar" data-tauri-drag-region>
-        <div class="location-left" data-tauri-drag-region>
+      <div class="location-bar" data-tauri-drag-region="deep">
+        <div class="location-left">
           <span class="location-icon gold" id="location-icon"></span>
           <span class="location-title" id="location-title">主页</span>
           <span class="location-subtitle" id="location-subtitle"></span>

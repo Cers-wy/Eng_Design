@@ -179,8 +179,14 @@ export function validateControl(input) {
   return message ? { control, error, message } : null;
 }
 
+export function dialogButton(action, label, { primary = false, danger = false, submit = action === 'submit-modal', disabled = false } = {}) {
+  const classes = ['dialog-button', primary && 'is-primary', danger && 'is-destructive'].filter(Boolean).join(' ');
+  return `<button type="${submit ? 'submit' : 'button'}" class="${classes}" data-action="${esc(action)}"${disabled ? ' disabled' : ''}>${esc(label)}</button>`;
+}
+
 export function openModal(title, body, { actions = '', titleActions = '', wide = false, compact = false, sheet = false, drawer = false, replaceDrawer = false,
-  origin, returnFocus = origin, closeLabel = '关闭', confirmation = false, onAction, onClose, onChange, onSubmit } = {}) {
+  origin, returnFocus = origin, closeLabel = '关闭', closeGlyph = 'close', confirmation = false, iconActions = false, explicitEscape = false,
+  onAction, onClose, onChange, onSubmit } = {}) {
   const dialog = document.getElementById('modal');
   if (dialog.open) {
     dialog.close();
@@ -200,9 +206,14 @@ export function openModal(title, body, { actions = '', titleActions = '', wide =
     closing?.cancel();
     delete dialog.dataset.originMotion;
     delete dialog.dataset.motionClosing;
-    dialog.classList.remove('almanac-dialog', 'nonmodal-drawer', 'delete-confirmation');
+    dialog.classList.remove('almanac-dialog', 'nonmodal-drawer', 'delete-confirmation', 'compact-icon-actions');
     if (confirmation) dialog.removeAttribute('aria-describedby');
-    onClose?.(outsideTarget);
+    try {
+      onClose?.(outsideTarget);
+    } finally {
+      // Keep the shared dialog host, not its closed form or preview nodes.
+      if (!dialog.open && dialog.firstElementChild === form) dialog.replaceChildren();
+    }
     if (restoreFocus) restoreControlFocus(focus);
   };
   const failure = error => {
@@ -245,6 +256,7 @@ export function openModal(title, body, { actions = '', titleActions = '', wide =
   };
   dialog.classList.toggle('almanac-dialog', Boolean(document.querySelector('#app.app-shell')));
   dialog.classList.toggle('delete-confirmation', confirmation);
+  dialog.classList.toggle('compact-icon-actions', iconActions);
   dialog.classList.toggle('wide', wide);
   dialog.classList.toggle('compact', compact);
   dialog.classList.toggle('side-sheet', sheet || drawer);
@@ -257,8 +269,8 @@ export function openModal(title, body, { actions = '', titleActions = '', wide =
     <p class="modal-error" role="alert" hidden></p>
     <p class="modal-status" role="status" hidden></p>
     <footer class="modal-foot"><div class="actions">
-      ${confirmation ? `<button type="button" class="confirm-dialog-button" data-action="close-modal">${esc(closeLabel)}</button>` :
-        button('close-modal', closeLabel, 'close')}${actions}
+      ${drawer || iconActions ? button('close-modal', closeLabel, closeGlyph) :
+        `<button type="button" class="dialog-button" data-action="close-modal">${esc(closeLabel)}</button>`}${actions}
     </div></footer></form>`;
   const form = dialog.querySelector('form');
   if (!form.querySelector('[autofocus]')) form.querySelector('#modal-title').autofocus = true;
@@ -271,6 +283,14 @@ export function openModal(title, body, { actions = '', titleActions = '', wide =
   dialog.addEventListener('keydown', event => {
     if (event.key !== 'Escape') motion?.cancel();
     if (closing) event.preventDefault();
+    if (!explicitEscape || event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+        event.keyCode === 229 || busy || closing) return;
+    // Action-only dialogs can close even when the native WebView did not
+    // produce a dialog cancel event. Keep select/popover forms on their
+    // native Escape flow instead.
+    event.preventDefault();
+    event.stopPropagation();
+    close();
   }, { signal });
   let submitted = false;
   const refreshError = event => {
@@ -322,13 +342,6 @@ export function openModal(title, body, { actions = '', titleActions = '', wide =
       close(false);
     };
     document.addEventListener('click', closeFromOutside, { signal, capture: true });
-    // Tauri's drag region can consume the rest of a titlebar gesture.
-    document.addEventListener('pointerdown', event => {
-      if (window.isTauri && event.button === 0 &&
-          event.target.matches('[data-tauri-drag-region]:not([data-tauri-drag-region="false"])')) {
-        closeFromOutside(event);
-      }
-    }, { signal, capture: true });
     document.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || event.defaultPrevented || busy) return;
       event.preventDefault();
@@ -343,7 +356,7 @@ export function confirmDelete(message, remove, { title = '确认删除' } = {}) 
   openModal(title, `<p id="modal-confirmation-message">${esc(message)}</p>`, {
     compact: true, confirmation: true,
     closeLabel: '取消',
-    actions: `<button type="button" class="confirm-dialog-button is-destructive" data-action="confirm">确认</button>`,
+    actions: dialogButton('confirm', '确认', { danger: true }),
     async onAction(action, _form, close) {
       if (action !== 'confirm') return;
       await remove();

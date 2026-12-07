@@ -4,7 +4,7 @@
   --brand: var(--accent-gold); --brand-d: var(--accent-gold); --brand-50: var(--accent-gold-soft);
   --brand-100: color-mix(in srgb, var(--accent-gold) 20%, var(--bg-elevated));
   --brand-200: color-mix(in srgb, var(--accent-gold) 45%, var(--bg-elevated));
-  --chrome-ink: var(--bg-canvas);
+  --chrome-ink: var(--bg-canvas); --tooltip-text: var(--text-primary);
   --workspace-surface: var(--bg-surface); --workspace-raised: var(--bg-elevated); --workspace-edge: var(--border-edge);
   --bg: var(--bg-surface); --bg-2: var(--bg-elevated); --card: var(--bg-elevated); --surface: var(--bg-hover);
   --floating-surface: var(--bg-popover); --field-surface: var(--bg-control); --control-focus: var(--accent-gold-soft);
@@ -16,70 +16,134 @@
   --red-50: color-mix(in srgb, var(--red) 15%, var(--bg-elevated));
   --violet-50: color-mix(in srgb, var(--violet) 15%, var(--bg-elevated));
   --cyan-50: color-mix(in srgb, var(--cyan) 15%, var(--bg-elevated));
-  --sh-2: 0 8px 24px #0003; --sh-3: 0 24px 80px #0008;
+  --sh-2: var(--popover-shadow); --sh-3: var(--dialog-shadow);
   --icon-button: var(--topbar-button-size, 28px); --icon-size: 15px; --field-height: 32px; --row-height: 42px;
   --control-radius: var(--radius-sm); --dialog-radius: var(--radius-lg);
 }
 .almanac-light { --chrome-ink: #fff; }
-.almanac-light :is(.almanac-tooltip, .gantt-drag-date) { color: var(--text-primary); }
 .almanac-view .slot-page { max-width: 1080px; padding: 24px; }
 .almanac-view .settings-page-shell { width: 100%; margin-inline: 0; }
+/* Reserve the same width even when WebKit ignores the gutter for a custom scrollbar. */
+#main-canvas:has(> [data-settings-workspace]) { overflow-y: scroll; scrollbar-gutter: stable; }
 .almanac-view .calendar-host { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 16px 20px; }
-#modal.almanac-dialog :is(.modal-head, .modal-foot) {
+#modal.almanac-dialog.nonmodal-drawer :is(.modal-head, .modal-foot) {
   flex: 0 0 var(--topbar-height);
   height: var(--topbar-height);
   display: flex; align-items: center;
   padding: 0 16px;
 }
-#modal.almanac-dialog .modal-head {
+#modal.almanac-dialog.nonmodal-drawer .modal-head {
   justify-content: space-between; gap: 8px;
   border-bottom: 1px solid var(--separator-edge);
 }
-#modal.almanac-dialog .modal-head h2 {
-  font-size: 14px; font-weight: 600; line-height: 20px;
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-#modal.almanac-dialog .modal-foot {
+#modal.almanac-dialog.nonmodal-drawer .modal-foot {
   border-top: 1px solid var(--separator-edge);
-  background: var(--bg-elevated);
 }
-#modal.almanac-dialog .modal-foot .actions { --icon-button: var(--topbar-button-size); flex-wrap: nowrap; }
-#modal.almanac-dialog :is(.modal-head, .modal-foot) .actions > button {
+#modal.almanac-dialog:not(.nonmodal-drawer) > form {
+  padding: 18px 20px;
+  gap: 14px;
+}
+#modal.almanac-dialog:not(.nonmodal-drawer) :is(.modal-head, .modal-foot) {
+  flex: none;
+  height: auto;
+  display: flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+#modal.almanac-dialog:not(.nonmodal-drawer) .modal-head {
+  justify-content: space-between;
+  gap: 8px;
+}
+#modal.almanac-dialog:not(.nonmodal-drawer) .modal-body {
+  padding: 0;
+  gap: 14px;
+  color: var(--text-primary);
+}
+#modal.almanac-dialog:not(.nonmodal-drawer) .modal-body > p {
+  margin: 0;
+  font-weight: 400;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#modal.almanac-dialog:not(.nonmodal-drawer) .modal-foot {
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+#modal.almanac-dialog .modal-head h2 {
+  font-size: 15px; font-weight: 600; line-height: 1.4;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  outline: none;
+}
+#modal.almanac-dialog.nonmodal-drawer .modal-head h2 {
+  font-size: 14px; line-height: 20px;
+}
+#modal.almanac-dialog .modal-foot .actions { --icon-button: var(--topbar-button-size); gap: 8px; flex-wrap: nowrap; }
+#modal.almanac-dialog.nonmodal-drawer :is(.modal-head, .modal-foot) .actions > button {
   flex: none; width: var(--topbar-button-size);
   height: var(--topbar-button-size); min-height: 0; padding-block: 0;
 }
-#modal.almanac-dialog :is(.modal-head, .modal-foot) .actions > button:has(> span) {
+#modal.almanac-dialog.nonmodal-drawer :is(.modal-head, .modal-foot) .actions > button:has(> span) {
   display: inline-flex; gap: 6px; width: auto; padding-inline: 8px; white-space: nowrap;
 }
-/* Destructive confirmations use one uninterrupted surface, not a form footer. */
+#modal.almanac-dialog.compact { width: min(400px, calc(100vw - 28px)); }
 #modal.almanac-dialog.compact.delete-confirmation { width: min(380px, calc(100vw - 28px)); }
-#modal.almanac-dialog.delete-confirmation > form { padding: 16px; gap: 8px; }
-#modal.almanac-dialog.delete-confirmation :is(.modal-head, .modal-foot) {
-  flex: none; height: auto; padding: 0; border: 0; background: transparent;
-}
 #modal.almanac-dialog.delete-confirmation .modal-head h2 {
-  font-size: 16px; line-height: 1.4; white-space: normal; outline: none;
+  font-size: 16px; white-space: normal;
 }
-#modal.almanac-dialog.delete-confirmation .modal-body {
-  padding: 0; color: var(--text-primary); overflow-wrap: anywhere;
+#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 72px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  border-radius: 8px;
+  font-size: var(--font-size-ui);
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease;
 }
-#modal.almanac-dialog.delete-confirmation .modal-body > p { margin: 0; font-weight: 400; line-height: 1.55; }
-#modal.almanac-dialog.delete-confirmation .modal-foot { padding-top: 6px; }
-#modal.almanac-dialog.delete-confirmation .modal-foot .actions { gap: 8px; flex-wrap: wrap; }
-#modal.almanac-dialog.delete-confirmation .modal-foot .confirm-dialog-button {
-  width: auto; height: auto; min-width: 66px; min-height: 32px;
-  padding: 6px 12px; border-radius: 8px;
-  background: var(--bg-elevated); color: var(--text-primary); border: 1px solid var(--border-edge);
+#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button):hover:not(:disabled) {
+  background: var(--bg-active);
+  color: var(--text-bright);
 }
-#modal.almanac-dialog.delete-confirmation .modal-foot .confirm-dialog-button:hover { background: var(--bg-hover); }
-#modal.almanac-dialog.delete-confirmation .modal-foot .is-destructive {
-  background: var(--red-50); color: var(--red);
-  border-color: color-mix(in srgb, var(--red) 25%, var(--border-edge));
+#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button):focus-visible {
+  outline: none;
+  box-shadow: none;
+  background: var(--bg-active);
+  color: var(--text-bright);
 }
-#modal.almanac-dialog.delete-confirmation .modal-foot .is-destructive:hover {
-  background: color-mix(in srgb, var(--red) 23%, var(--bg-elevated));
+#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button).is-primary {
+  background: var(--accent-indigo);
+  color: #fff;
 }
-#modal.almanac-dialog.delete-confirmation .confirm-dialog-button:focus-visible { outline-offset: 1px; }
+#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button).is-primary:hover:not(:disabled),
+#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button).is-primary:focus-visible {
+  background: color-mix(in srgb, var(--accent-indigo) 86%, #fff);
+  color: #fff;
+}
+#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button).is-destructive {
+  background: var(--red-50);
+  color: var(--red);
+}
+#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button).is-destructive:hover:not(:disabled),
+#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button).is-destructive:focus-visible {
+  background: color-mix(in srgb, var(--red) 24%, var(--bg-elevated));
+  color: var(--red);
+}
+#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 
 #modal.almanac-dialog .modal-body input:not([type="checkbox"], [type="radio"]),
 #modal.almanac-dialog .modal-body textarea { min-width: 0; }
@@ -110,7 +174,9 @@
 .pool-card-grid .work-card { min-width: 0; margin: 0; cursor: pointer; }
 .prototype-dependencies { position: absolute; z-index: 1; top: 0; left: 270px; pointer-events: none; fill: none; stroke: currentColor; color: var(--accent-indigo-bright); opacity: .7; }
 .gantt-drag-date { position: fixed; z-index: 49; pointer-events: none; background: var(--bg-popover); border: 1px solid var(--border-edge); padding: 4px 8px; border-radius: var(--radius-sm); }
-#app .gantt-section { padding-inline: 0; }
+#app .gantt-row-window { position: relative; }
+#app .gantt-row-window > .gantt-row { position: absolute; inset-inline: 0; }
+#app .gantt-section { padding-inline: 0; background: var(--bg-elevated); }
 #app .gantt-section-label {
   position: sticky; inset-inline-start: 0; z-index: 4;
   display: flex; align-items: center; flex: none; gap: 8px;
@@ -160,7 +226,8 @@
 
 #modal.almanac-dialog { width: min(620px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); }
 #modal.almanac-dialog.wide { width: min(1160px, calc(100vw - 28px)); }
-#modal.almanac-dialog.compact { width: min(420px, calc(100vw - 28px)); }
+#modal.almanac-dialog.compact { width: min(400px, calc(100vw - 28px)); }
+#modal.almanac-dialog.compact.delete-confirmation { width: min(380px, calc(100vw - 28px)); }
 #modal.almanac-dialog > form { display: flex; flex-direction: column; max-height: calc(100dvh - 28px); }
 #modal.almanac-dialog .modal-body { min-height: 0; overflow-y: auto; }
 #modal.almanac-dialog.nonmodal-drawer .modal-body { flex: 1; align-content: start; gap: 12px; padding: 12px 16px 16px; }
@@ -246,11 +313,13 @@
 
 /* The same reference components are used in the desktop-only workspaces. */
 #app.sidebar-collapsed .sidebar-nav { padding-right: 0; }
-#app .sidebar-nav:has(.sidebar-settings) { display: flex; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
-#app .sidebar-nav-items { flex: 1; min-height: 0; overflow: hidden auto; padding-right: 2px; }
-#app.sidebar-collapsed .sidebar-nav-items { padding-right: 0; }
-#app .sidebar-settings { flex: none; padding-top: 8px; margin-top: 8px; }
+/* The footer is outside the scrolling/clip container. The same sidebar grid
+   anchors it to the bottom for both native resize directions. */
+#app .sidebar:has(> .sidebar-settings) { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+#app .sidebar:has(> .sidebar-settings) > .sidebar-nav { min-height: 0; }
+#app .sidebar > .sidebar-settings { padding-top: 8px; margin-top: 8px; min-width: 0; }
 #app .nav-item > .ico { width: 15px; height: 15px; }
+#app.sidebar-collapsed .nav-item > .ico { width: 21px; height: 21px; stroke-width: 1.65; }
 #app .nav-item[aria-current="page"] > .ico { color: var(--text-bright); }
 #app .nav-item:focus-visible { outline-offset: -2px; }
 #app .location-icon > .ico { display: block; }

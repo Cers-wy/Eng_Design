@@ -37,6 +37,24 @@ if (localOcr) {
 const manifest = JSON.parse(readFileSync(new URL('./src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
 const buildTime = process.env.SOURCE_DATE_EPOCH ? new Date(Number(process.env.SOURCE_DATE_EPOCH) * 1000) : new Date();
 
+const legacyStyleFiles = ['app.css', 'work.css', 'invoices.css', 'pickers.css']
+  .map(name => fileURLToPath(new URL('./src/styles/' + name, import.meta.url)));
+
+function buildScopedLegacyCss() {
+  const raw = legacyStyleFiles.map(file => readFileSync(file, 'utf8')).join('\n');
+  const keyframes = [];
+  const withoutKeyframes = raw.replace(/@keyframes\s+[^{]+\{(?:[^{}]|\{[^{}]*\})*\}/g, match => {
+    keyframes.push(match);
+    return '';
+  });
+  // Scope root-matching dialog/.picker rules with `&` so standard CSS nesting
+  // replaces runtime `@scope` injection with identical selector semantics.
+  const nested = withoutKeyframes
+    .replace(/(^|\n)(\s*)dialog(\b|::|\.)/g, '$1$2&#modal.almanac-dialog$3')
+    .replace(/(^|\n)(\s*)\.picker(\s*\{|\s+)/g, '$1$2&.picker$3');
+  return `${keyframes.join('\n')}\n:where(.almanac-view, #modal.almanac-dialog, .picker, .filter-popover) {\n${nested}\n}`;
+}
+
 export default defineConfig({
   define: {
     __ALMANAC_LOCAL_OCR__: JSON.stringify(localOcr),
@@ -47,6 +65,19 @@ export default defineConfig({
   server: { fs: { allow: [fileURLToPath(new URL('..', import.meta.url))] } },
   build: { target: 'es2022', reportCompressedSize: false },
   plugins: [{
+    name: 'scoped-legacy-css',
+    resolveId(id) {
+      if (id === 'virtual:scoped-legacy.css') return '\0virtual:scoped-legacy.css';
+    },
+    load(id) {
+      if (id === '\0virtual:scoped-legacy.css') return buildScopedLegacyCss();
+    },
+    handleHotUpdate({ file, server }) {
+      if (!legacyStyleFiles.includes(file)) return;
+      const mod = server.moduleGraph.getModuleById('\0virtual:scoped-legacy.css');
+      if (mod) return [mod];
+    },
+  }, {
     name: 'local-document-assets',
     configureServer(server) {
       server.middlewares.use((request, response, next) => {

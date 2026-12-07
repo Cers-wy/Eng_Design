@@ -14,7 +14,8 @@ const jsonHighlight = HighlightStyle.define([
 
 export { syntaxTree };
 
-export function createJsonEditor({ host, isMac, formatEditor, onChange }) {
+export function createJsonEditor({ host, isMac, formatEditor, onChange, saved }) {
+  if (saved) return new EditorView({ parent: host, ...saved });
   return new EditorView({
     parent: host,
     extensions: [

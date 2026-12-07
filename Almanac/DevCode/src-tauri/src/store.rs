@@ -22,6 +22,7 @@ const SCHEMA: &str = "
         payload TEXT NOT NULL, source TEXT REFERENCES records(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS source_idx ON records(source);
+    CREATE INDEX IF NOT EXISTS records_kind_idx ON records(kind);
     CREATE TABLE IF NOT EXISTS files (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
         name TEXT NOT NULL, original INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL
@@ -284,6 +285,7 @@ impl Store {
             tx.pragma_update(None, "user_version", 1).map_err(error)?;
             tx.commit().map_err(error)?;
         }
+        crate::documents::ensure_tables(&db)?;
         Ok(Self { db, path })
     }
 
@@ -304,13 +306,201 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn snapshot(&self) -> Result<Value> {
-        let mut query = self
-            .db
-            .prepare("SELECT id,kind,payload,source FROM records ORDER BY rowid")
-            .map_err(error)?;
+        self.snapshot_query(None, false, false, false, false)
+    }
+
+    pub fn snapshot_scope(&self, scope: &str) -> Result<Value> {
+        let kinds: &[&str] = match scope {
+            "home" | "settings" | "tools" => &[],
+            "tasks" => &["task", "project", "status", "category"],
+            "task-calendar" | "requirements" => &["task", "requirement", "project", "status", "category"],
+            "req-pool" => &["requirement", "project", "status", "category"],
+            "invoices" => &["invoice"],
+            "documents" => &["project"],
+            "basic" => &["project", "status", "category"],
+            _ => return Err("不支持的数据范围".into()),
+        };
+        let mut data = self.snapshot_query(
+            Some(kinds),
+            scope == "requirements",
+            scope == "req-pool",
+            scope == "task-calendar",
+            true,
+        )?;
+        if scope == "home" {
+            data["overview"] = self.workspace_overview(&data["preferences"])?;
+        } else if scope == "tasks" {
+            // A task may show a link to its source; read just the linked identities, not the demand module.
+            let mut stmt = self.db.prepare("SELECT r.id,
+                coalesce(json_extract(r.payload,'$.title'),'未命名'),
+                coalesce(json_extract(r.payload,'$.project'),''),
+                coalesce(json_extract(r.payload,'$.version'),'')
+                FROM records r JOIN
+                (SELECT DISTINCT source FROM records WHERE kind='task' AND source IS NOT NULL) t
+                ON t.source=r.id WHERE r.kind='requirement'").map_err(error)?;
+            let rows = stmt.query_map([], |r| Ok(json!({"kind":"requirement","id":r.get::<_,String>(0)?,
+                "fields":{"title":r.get::<_,String>(1)?,"project":r.get::<_,String>(2)?,"version":r.get::<_,String>(3)?}}))).map_err(error)?;
+            data["relatedSources"] = Value::Array(rows.collect::<rusqlite::Result<_>>().map_err(error)?);
+        }
+        Ok(data)
+    }
+
+    pub fn workspace_record(&self, id: &str) -> Result<Value> {
+        let (kind, fields, source) = contents(&self.db,id)?;
+        Ok(json!({"id":id,"kind":kind,"fields":fields,"source":source,"files":files(&self.db,id)?}))
+    }
+
+    pub fn search_workspace_records(&self, query: &str) -> Result<Vec<Value>> {
+        let query = query.trim();
+        if query.is_empty() { return Ok(Vec::new()); }
+        let query: String = query.chars().take(100).collect();
+        let mut stmt = self.db.prepare("SELECT id,kind,coalesce(json_extract(payload,'$.title'),'未命名'),
+            coalesce(json_extract(payload,'$.project'),''),coalesce(json_extract(payload,'$.version'),'')
+            FROM records WHERE kind IN ('task','requirement','invoice')
+            AND (instr(lower(coalesce(json_extract(payload,'$.title'),'')),lower(?1))>0
+            OR instr(lower(coalesce(json_extract(payload,'$.number'),'')),lower(?1))>0)
+            ORDER BY rowid DESC LIMIT 30").map_err(error)?;
+        let rows = stmt.query_map([query], |row| Ok(json!({"id":row.get::<_,String>(0)?,"kind":row.get::<_,String>(1)?,
+            "fields":{"title":row.get::<_,String>(2)?,"project":row.get::<_,String>(3)?,"version":row.get::<_,String>(4)?}}))).map_err(error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(error)
+    }
+
+    fn workspace_overview(&self, preferences: &Value) -> Result<Value> {
+        let (task_total, task_open) = self.db.query_row(
+            "SELECT count(*),coalesce(sum(coalesce(json_extract(payload,'$.status'),'') NOT IN ('done','closed')),0) FROM records WHERE kind='task'",
+            [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        ).map_err(error)?;
+        let pending_pool: i64 = self.db.query_row(
+            "SELECT count(*) FROM records WHERE kind='requirement' AND coalesce(json_extract(payload,'$.version'),'')=''",
+            [], |r| r.get(0),
+        ).map_err(error)?;
+        let (recognized, failed, conformed_cents) = self.db.query_row(
+            "SELECT coalesce(sum(json_extract(payload,'$.ocr')='已识别'),0),
+             coalesce(sum(json_extract(payload,'$.ocr')='失败'),0),
+             coalesce(sum(CASE WHEN coalesce(json_extract(payload,'$.direction'),'')<>'进项' THEN json_extract(payload,'$.cents') ELSE 0 END),0)
+             FROM records WHERE kind='invoice'",
+            [], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?)),
+        ).map_err(error)?;
+        let project_names_sql = "SELECT id,
+            coalesce(json_extract(payload,'$.title'),'未命名'),coalesce(json_extract(payload,'$.end'),''),
+            coalesce(json_extract(payload,'$.priority'),''),
+            coalesce((SELECT json_extract(s.payload,'$.title') FROM records s WHERE s.kind='status' AND s.id=json_extract(t.payload,'$.status')),'未分类')
+            FROM records t WHERE kind='task' AND coalesce(json_extract(payload,'$.status'),'') NOT IN ('done','closed')
+            ORDER BY rowid LIMIT 5";
+        let mut preview = self.db.prepare(project_names_sql).map_err(error)?;
+        let recent_tasks: Vec<Value> = preview.query_map([], |row| {
+            let priority: String = row.get(3)?;
+            let priority = match priority.as_str() { "urgent" => "紧急", "high" => "高", "low" => "低", _ => "中" };
+            Ok(json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,
+                "endDate":row.get::<_,String>(2)?,"priority":priority,"status":row.get::<_,String>(4)?}))
+        }).map_err(error)?.collect::<rusqlite::Result<_>>().map_err(error)?;
+        let mut preview = self.db.prepare("SELECT id,coalesce(json_extract(payload,'$.title'),'未命名'),
+            coalesce(json_extract(payload,'$.origin'),'未填写'),coalesce(json_extract(payload,'$.priority'),'')
+            FROM records WHERE kind='requirement' AND coalesce(json_extract(payload,'$.version'),'')='' ORDER BY rowid LIMIT 3").map_err(error)?;
+        let recent_pool: Vec<Value> = preview.query_map([], |row| {
+            let priority: String = row.get(3)?;
+            let priority = match priority.as_str() { "urgent" => "紧急", "high" => "高", "low" => "低", _ => "中" };
+            Ok(json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,
+                "source":row.get::<_,String>(2)?,"priority":priority}))
+        }).map_err(error)?.collect::<rusqlite::Result<_>>().map_err(error)?;
+        let mut iterations = HashMap::<(String,String),bool>::new();
+        for plan in preferences["projectIterationPlans"].as_array().into_iter().flatten() {
+            if let Some(version) = plan["version"].as_str().filter(|value| !value.trim().is_empty()) {
+                iterations.insert((text(plan,"project").into(),version.into()),text(plan,"stage")=="release");
+            }
+        }
+        let mut groups = self.db.prepare("SELECT DISTINCT coalesce(json_extract(payload,'$.project'),''),json_extract(payload,'$.version')
+            FROM records WHERE kind='requirement' AND coalesce(json_extract(payload,'$.version'),'')<>''").map_err(error)?;
+        let rows = groups.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(error)?;
+        for row in rows { iterations.entry(row.map_err(error)?).or_insert(false); }
+        let date: String = self.db.query_row("SELECT date('now','localtime')", [], |r| r.get(0)).map_err(error)?;
+        let now = NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(error)?;
+        let first = now.with_day(1).unwrap_or(now);
+        let since = first.checked_sub_months(chrono::Months::new(2)).unwrap_or(first);
+        let month_start = since.format("%Y-%m").to_string();
+        let month_end = now.format("%Y-%m").to_string();
+        let mut totals = self.db.prepare("SELECT kind, ym, count(*) FROM (
+            SELECT kind, substr(coalesce(nullif(json_extract(payload,'$.date'),''),
+                nullif(json_extract(payload,'$.start'),''), json_extract(payload,'$.end')),1,7) ym
+            FROM records WHERE kind IN ('task','requirement','invoice')) WHERE ym BETWEEN ?1 AND ?2 GROUP BY kind,ym").map_err(error)?;
+        let totals_rows = totals.query_map([month_start, month_end], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?))).map_err(error)?;
+        let mut monthly: HashMap<String,HashMap<String,i64>> = HashMap::new();
+        for row in totals_rows { let (kind,month,count)=row.map_err(error)?; monthly.entry(kind).or_default().insert(month,count); }
+        let mut names = self.db.prepare("SELECT DISTINCT coalesce(json_extract(payload,'$.owner'),''),
+            coalesce(json_extract(payload,'$.proposer'),''),coalesce(json_extract(payload,'$.participants'),'')
+            FROM records WHERE kind IN ('task','requirement')").map_err(error)?;
+        let name_rows=names.query_map([],|r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).map_err(error)?;
+        let mut people = HashSet::new();
+        for row in name_rows {
+            let (owner,proposer,participants)=row.map_err(error)?;
+            for name in [owner.as_str(),proposer.as_str()].into_iter().chain(participants.split([',','，','、'])).map(str::trim).filter(|s|!s.is_empty()) {
+                people.insert(name.to_owned());
+            }
+        }
+        Ok(json!({
+            "taskTotal": task_total, "taskOpen": task_open, "pendingPool": pending_pool,
+            "monthly":monthly, "people":people.len(),
+            "recentTasks": recent_tasks, "recentPool": recent_pool,
+            "recognizedInvoices": recognized, "failedInvoices": failed, "outInvoiceCents": conformed_cents,
+            "iterations": iterations.len(), "releasedIterations": iterations.values().filter(|v| **v).count()
+        }))
+    }
+
+    fn snapshot_query(
+        &self,
+        kinds: Option<&[&str]>,
+        linked_tasks_only: bool,
+        unassigned_requirements_only: bool,
+        assigned_requirements_only: bool,
+        slim_descriptions: bool,
+    ) -> Result<Value> {
+        let (sql, args) = match kinds {
+            None => ("SELECT id,kind,payload,source FROM records ORDER BY rowid", None),
+            Some([]) => ("SELECT id,kind,payload,source FROM records WHERE 0", None),
+            Some(kinds) if unassigned_requirements_only => (
+                "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
+                 AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')='') ORDER BY rowid",
+                Some(serde_json::to_string(kinds).map_err(error)?),
+            ),
+            Some(kinds) if assigned_requirements_only => (
+                "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
+                 AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')<>'') ORDER BY rowid",
+                Some(serde_json::to_string(kinds).map_err(error)?),
+            ),
+            Some(kinds) if linked_tasks_only => (
+                "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
+                 AND (kind<>'task' OR source IS NOT NULL) ORDER BY rowid",
+                Some(serde_json::to_string(kinds).map_err(error)?),
+            ),
+            Some(kinds) => (
+                "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1)) ORDER BY rowid",
+                Some(serde_json::to_string(kinds).map_err(error)?),
+            ),
+        };
+        // Batch scoped attachment metadata only; do not materialize BLOBs.
+        let mut metadata = HashMap::<String, Vec<FileInfo>>::new();
+        if !matches!(kinds, Some([])) {
+            let sql = match kinds {
+                None => "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f ORDER BY f.owner,f.original DESC,f.rowid",
+                Some(_) if unassigned_requirements_only => "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) AND (r.kind<>'requirement' OR coalesce(json_extract(r.payload,'$.version'),'')='') ORDER BY f.owner,f.original DESC,f.rowid",
+                Some(_) if assigned_requirements_only => "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) AND (r.kind<>'requirement' OR coalesce(json_extract(r.payload,'$.version'),'')<>'') ORDER BY f.owner,f.original DESC,f.rowid",
+                Some(_) if linked_tasks_only => "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) AND (r.kind<>'task' OR r.source IS NOT NULL) ORDER BY f.owner,f.original DESC,f.rowid",
+                _ => "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) ORDER BY f.owner,f.original DESC,f.rowid",
+            };
+            let mut statement = self.db.prepare_cached(sql).map_err(error)?;
+            let files = statement.query_map(rusqlite::params_from_iter(args.as_ref()), |r| {
+                Ok((r.get::<_, String>(0)?, FileInfo { id: r.get(1)?, name: r.get(2)?, original: r.get(3)?, size: r.get(4)? }))
+            }).map_err(error)?;
+            for row in files {
+                let (owner, info) = row.map_err(error)?;
+                metadata.entry(owner).or_default().push(info);
+            }
+        }
+        let mut query = self.db.prepare_cached(sql).map_err(error)?;
         let rows = query
-            .query_map([], |row| {
+            .query_map(rusqlite::params_from_iter(args.as_ref()), |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -322,10 +512,26 @@ impl Store {
         let mut records = Vec::new();
         for row in rows {
             let (id, kind, payload, source) = row.map_err(error)?;
-            let files = files(&self.db, &id)?;
-            records.push(
-                json!({"id":id,"kind":kind,"fields":parse(payload)?,"source":source,"files":files}),
-            );
+            let attached = metadata.remove(&id).unwrap_or_default();
+            let mut fields = parse(payload)?;
+            if slim_descriptions {
+                if let Some(map) = fields.as_object_mut() {
+                    if let Some(text) = map.get("description").and_then(Value::as_str) {
+                        if text.chars().count() > 160 {
+                            let preview: String = text.chars().take(160).collect();
+                            map.insert("description".to_owned(), Value::String(preview));
+                            map.insert("_slimDescription".to_owned(), Value::Bool(true));
+                        }
+                    }
+                }
+            }
+            records.push(Value::Object(serde_json::Map::from_iter([
+                ("id".to_owned(), Value::String(id)),
+                ("kind".to_owned(), Value::String(kind)),
+                ("fields".to_owned(), fields),
+                ("source".to_owned(), source.map_or(Value::Null, Value::String)),
+                ("files".to_owned(), serde_json::to_value(attached).map_err(error)?),
+            ])));
         }
         let mut query = self
             .db
@@ -341,18 +547,22 @@ impl Store {
             let (key, value) = row.map_err(error)?;
             preferences.insert(key, parse(value)?);
         }
-        Ok(json!({"records":records,"preferences":preferences}))
+        Ok(Value::Object(serde_json::Map::from_iter([
+            ("records".to_owned(), Value::Array(records)),
+            ("preferences".to_owned(), Value::Object(preferences)),
+        ])))
     }
 
     pub fn save(&mut self, mut save: Save) -> Result<String> {
         if save.added_files.len() > FILES_LIMIT {
             return Err("一次最多添加 50 个附件".into());
         }
-        let successors = save
-            .fields
-            .as_object_mut()
-            .ok_or("记录字段无效")?
-            .remove("successors");
+        let fields_map = save.fields.as_object_mut().ok_or("记录字段无效")?;
+        let successors = fields_map.remove("successors");
+        let keep_description = fields_map
+            .remove("_slimDescription")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let new = save.id.is_none();
         let id = save.id.take().unwrap_or_else(|| Uuid::new_v4().to_string());
         let tx = self.db.transaction().map_err(error)?;
@@ -360,6 +570,11 @@ impl Store {
             let (old_kind, previous, _) = contents(&tx, &id)?;
             if old_kind != save.kind {
                 return Err("记录类型不匹配".into());
+            }
+            if keep_description {
+                if let Some(prev_desc) = previous.get("description") {
+                    save.fields["description"] = prev_desc.clone();
+                }
             }
             if matches!(save.kind.as_str(), "project" | "status" | "category") {
                 save.fields["code"] = previous["code"].clone();
@@ -781,5 +996,7 @@ pub fn restore_snapshot(store: &mut Store, source: &Path) -> Result<()> {
     let backup = rusqlite::backup::Backup::new(&incoming, &mut store.db).map_err(error)?;
     backup
         .run_to_completion(64, std::time::Duration::from_millis(10), None)
-        .map_err(error)
+        .map_err(error)?;
+    drop(backup);
+    crate::documents::ensure_tables(&store.db)
 }

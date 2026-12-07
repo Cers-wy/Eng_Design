@@ -2,9 +2,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         build_invoice_ocr();
         println!("cargo:rerun-if-changed=src/dock_icon.m");
+        println!("cargo:rerun-if-changed=src/prototype_capture.m");
         println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=WebKit");
         cc::Build::new()
             .file("src/dock_icon.m")
+            .file("src/prototype_capture.m")
             .flag("-fobjc-arc")
             .compile("almanac_dock_icon");
     }

@@ -2,6 +2,7 @@ import { paginate, paginationControls } from '../core/pagination.js';
 import { button, esc, field, optionButtons, today, toDate } from '../core/ui.js';
 import { dayEnd, dayStart, minDuration, pixelsPerMinute, timeText } from './calendar-drag.js';
 import { isLate, scheduleStartTime, shiftDay, weekStart } from './model.js';
+import { connectTimedWindow } from './calendar-window.js';
 
 const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const modes = [['day', '日视图', 'day'], ['week', '周视图', 'week'], ['month', '月视图', 'calendar-month']];
@@ -36,8 +37,7 @@ function taskSlot(record) {
   return [9 * 60, 10 * 60];
 }
 
-function eventHours(record, date) {
-  if (!onDay(record, date)) return null;
+function eventHoursOnDay(record, date) {
   if (record.kind === 'task') return taskSlot(record);
   if ((record.fields.start || record.fields.end) !== date || !scheduleStartTime(record)) return null;
   const start = minute(scheduleStartTime(record), dayStart);
@@ -46,18 +46,22 @@ function eventHours(record, date) {
 }
 
 function agendaTime(record, date) {
-  const slot = eventHours(record, date);
+  const slot = eventHoursOnDay(record, date);
   return slot ? timeText(...slot) : '全天';
 }
 
-function timedLayout(items, date) {
-  const events = items.flatMap(record => {
-    const hours = eventHours(record, date);
-    if (!hours) return [];
+function dayLayout(scoped, date) {
+  // Daily timed and all-day lists share one pass over the visible date range.
+  const events = [], allDay = [];
+  for (const record of scoped) {
+    if (!onDay(record, date)) continue;
+    const hours = eventHoursOnDay(record, date);
+    if (!hours) { allDay.push(record); continue; }
     const start = Math.max(dayStart, hours[0]);
     const end = Math.min(dayEnd, hours[1]);
-    return end > start ? [{ record, start, end }] : [];
-  }).sort((a, b) => a.start - b.start);
+    if (end > start) events.push({ record, start, end });
+  }
+  events.sort((a, b) => a.start - b.start);
   const clusters = [];
   for (const item of events) {
     let group = clusters.at(-1);
@@ -72,7 +76,7 @@ function timedLayout(items, date) {
     group.events.push({ ...item, lane });
   }
   const minWidth = Math.max(88, ...clusters.map(group => group.lanes.length * 88));
-  const markup = clusters.flatMap(group => {
+  const placed = clusters.flatMap(group => {
     // Reorder the lanes after packing the events, keeping the same number of lanes.
     const count = group.lanes.length;
     const positions = new Map();
@@ -88,14 +92,17 @@ function timedLayout(items, date) {
       if (!positions.has(lane)) positions.set(lane, open.shift());
     });
     return group.events.map(({ record, start, end, lane }) => {
-      const index = positions.get(lane);
-      const draggable = record.kind === 'task';
-      return `<div class="timed-event${end - start < 60 ? ' short-event' : ''}" data-start="${start}" data-end="${end}" data-lane="${index}" data-lanes="${count}"
+      return { record, start, end, index:positions.get(lane), count };
+    });
+  });
+  return { minWidth, placed, allDay };
+}
+
+function timedMarkup({record, start, end, index, count}) {
+  const draggable = record.kind === 'task';
+  return `<div class="timed-event${end - start < 60 ? ' short-event' : ''}" data-start="${start}" data-end="${end}" data-lane="${index}" data-lanes="${count}"
         ${draggable ? `data-calendar-task="${esc(record.id)}"` : ''} style="--event-y:${(start - dayStart) * pixelsPerMinute}px;--event-height:${(end - start) * pixelsPerMinute}px;
         --event-x:${index * 100 / count}%;--event-width:${100 / count}%">${event(record, timeText(start, end), draggable)}</div>`;
-    });
-  }).join('');
-  return { minWidth, markup };
 }
 
 export function createCalendar(redraw, requirementsOnly = false) {
@@ -104,6 +111,7 @@ export function createCalendar(redraw, requirementsOnly = false) {
   let selected = current;
   let agendaDate = selected;
   const agendaPages = new Map();
+  let windowModel;
 
   function interval() {
     const anchor = toDate(current);
@@ -125,6 +133,7 @@ export function createCalendar(redraw, requirementsOnly = false) {
   }
 
   function render(events) {
+    windowModel = undefined;
     const anchor = toDate(current);
     const [start, end] = interval();
     const startValue = today(start);
@@ -180,28 +189,34 @@ export function createCalendar(redraw, requirementsOnly = false) {
 
     const dates = [];
     for (let date = start; date <= end; date = shiftDay(date, 1)) dates.push(date);
-    const layouts = dates.map(date => timedLayout(events, today(date)));
+    const layouts = dates.map(date => dayLayout(scoped, today(date)));
+    if (layouts.reduce((count, day) => count + day.placed.length, 0) > 200) windowModel = layouts.map(day => day.placed);
     const columns = layouts.map(({ minWidth }) => `minmax(${minWidth}px, 1fr)`).join(' ');
     const width = layouts.reduce((total, layout) => total + layout.minWidth, 58);
     const now = new Date();
     const nowMinute = now.getHours() * 60 + now.getMinutes();
+const allDayLimit = 6;
     return controls + `<div class="calendar-split" data-calendar-mode="${mode}">
       ${requirementsOnly ? '' : '<p id="calendar-card-keys" class="sr-only">上下方向键调整时间，Shift 加上下方向键调整结束时间。左右方向键调整位置，周视图中使用 Option 或 Alt 加左右方向键调整重叠卡片顺序。</p>'}
       <div class="time-calendar" style="--time-columns:${columns};--time-width:${width}px;--hour-height:${60 * pixelsPerMinute}px">
-        <div class="time-head"><span>全天</span>${dates.map(date => {
+        <div class="time-head"><span>全天</span>${dates.map((date, index) => {
           const day = today(date);
-          const allDay = events.filter(item => onDay(item, day) && !eventHours(item, day));
+          const { allDay } = layouts[index];
           return `<div class="${day === today() ? 'current-day' : ''}"><button type="button" class="week-date" data-action="cal-select:${day}"
-            aria-pressed="${day === selected}">${dateFormat.format(date)} ${weekdays[(date.getDay() + 6) % 7]}</button>${allDay.map(item => event(item)).join('')}</div>`;
+            aria-pressed="${day === selected}">${dateFormat.format(date)} ${weekdays[(date.getDay() + 6) % 7]}</button>${allDay.slice(0, allDayLimit).map(item => event(item)).join('')}${allDay.length > allDayLimit ? `<button type="button" class="week-date all-day-more" data-action="cal-select:${day}">另有 ${allDay.length - allDayLimit} 项</button>` : ''}</div>`;
         }).join('')}</div>
         <div class="time-scroll"><div class="time-grid"><div class="time-labels">${hours.map(hour => `<span>${timeText(hour)}</span>`).join('')}</div>
-        ${dates.map((date, index) => `<div class="time-day" data-day="${today(date)}">${layouts[index].markup}
+        ${dates.map((date, index) => `<div class="time-day" data-day="${today(date)}">${windowModel ? '' : layouts[index].placed.map(timedMarkup).join('')}
           ${today(date) === today() && nowMinute >= dayStart && nowMinute <= dayEnd ? `<i class="now-marker" style="top:${(nowMinute - dayStart) * pixelsPerMinute}px"></i>` : ''}</div>`).join('')}
         </div></div></div>${sidebar}</div>`;
   }
 
   return {
     render,
+    connectWindow(scroller) {
+      return windowModel && connectTimedWindow(scroller, windowModel, timedMarkup);
+    },
+    disconnect() { windowModel = undefined; },
     get selected() { return selected; },
     action(key, value) {
       if (key === 'cal-mode') {

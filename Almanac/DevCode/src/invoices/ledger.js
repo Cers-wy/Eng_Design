@@ -123,9 +123,9 @@ export function ledger(store, redraw, onProgress = redraw) {
       if (key === 'invoice-import') {
         const paths = await chooseFiles(invoiceExtensions, true, '选择要导入的发票');
         if (!paths.length) return;
-        const ids = await call('import_invoices', { paths });
-        await store.load();
-        await queue.run(ids.map(id => store.get(id)).filter(Boolean));
+        const imported = await call('import_invoices', { paths });
+        await store.loadIfActive('invoices');
+        await queue.run(imported);
       }
       if (key === 'invoice-delete') remove(selected().map(item => item.id));
     },

@@ -2,7 +2,7 @@
   position: fixed; inset: auto; margin: 0; padding: 0;
   width: min(272px, calc(100vw - 16px)); max-height: var(--filter-max-height, calc(100dvh - 16px)); overflow: hidden;
   border: 1px solid var(--workspace-edge); border-radius: 8px;
-  background: var(--floating-surface); color: var(--ink); box-shadow: var(--sh-3);
+  background: var(--floating-surface); color: var(--ink); box-shadow: var(--sh-2);
   --field-height: 30px; --icon-button: var(--topbar-button-size, 28px);
 }
 .filter-popover form { display: flex; flex-direction: column; max-height: calc(var(--filter-max-height, 100dvh) - 2px); }
@@ -41,7 +41,7 @@
 .almanac-tooltip {
   position: fixed; inset: auto; margin: 0; padding: 4px 8px; pointer-events: none;
   max-width: min(280px, calc(100vw - 16px)); border: 1px solid var(--workspace-edge); border-radius: 4px;
-  background: var(--tooltip, #292a30); color: #fff; font-size: var(--font-size-small); line-height: 18px; overflow-wrap: anywhere;
+  background: var(--tooltip, #292a30); color: var(--tooltip-text, white); font-size: var(--font-size-small); line-height: 18px; overflow-wrap: anywhere;
   box-shadow: var(--sh-2);
 }
 

@@ -1,0 +1,941 @@
+use crate::{access, error, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
+};
+use tauri::{http, ipc::Response, Manager};
+use uuid::Uuid;
+
+const TEXT_LIMIT: usize = 8 * 1024 * 1024;
+const ASSET_LIMIT: usize = 32 * 1024 * 1024;
+const PACKAGE_LIMIT: usize = 48 * 1024 * 1024;
+const ASSET_PREFIX: &str = "almanac-images-";
+
+pub fn ensure_tables(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS documents (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, markdown TEXT NOT NULL,
+            prototype TEXT, updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+        );
+        CREATE TABLE IF NOT EXISTS document_groups (
+            document TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+            project TEXT NOT NULL, iteration TEXT
+        );
+        CREATE TABLE IF NOT EXISTS document_assets (
+            document TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            name TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(document,name)
+        );
+        CREATE TABLE IF NOT EXISTS document_prototype_files (
+            document TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            path TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(document,path)
+        );",
+    )
+    .map_err(error)
+}
+
+#[derive(Default, Deserialize, Serialize, PartialEq)]
+struct DocumentGroup {
+    project: Option<String>,
+    iteration: Option<String>,
+}
+
+impl DocumentGroup {
+    fn read(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            project: row.get(index)?,
+            iteration: row.get(index + 1)?,
+        })
+    }
+
+    fn write(&self, db: &Connection, document: &str) -> Result<()> {
+        if let Some(project) = &self.project {
+            db.execute(
+                "INSERT INTO document_groups(document,project,iteration) VALUES (?1,?2,?3)
+                 ON CONFLICT(document) DO UPDATE SET project=excluded.project,iteration=excluded.iteration",
+                params![document, project, self.iteration],
+            )
+            .map_err(error)?;
+        } else {
+            db.execute("DELETE FROM document_groups WHERE document=?1", [document])
+                .map_err(error)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+pub struct Summary {
+    id: String,
+    name: String,
+    group: DocumentGroup,
+}
+
+#[derive(Serialize)]
+pub struct Document {
+    name: String,
+    markdown: String,
+    prototype: Option<String>,
+    images: Vec<String>,
+    group: DocumentGroup,
+}
+
+#[derive(Deserialize)]
+pub struct Image {
+    name: String,
+    data: String,
+}
+
+#[derive(Deserialize, PartialEq)]
+struct SavedDocument {
+    name: String,
+    markdown: String,
+    prototype: Option<String>,
+    #[serde(default)]
+    group: DocumentGroup,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Draft {
+    id: Uuid,
+    name: String,
+    markdown: String,
+    images: Vec<Image>,
+    original: Option<SavedDocument>,
+    group: Option<DocumentGroup>,
+    // Missing means unchanged, a blank token means unlink.
+    prototype_token: Option<String>,
+}
+
+struct Prototype {
+    entry: String,
+    files: HashMap<String, Vec<u8>>,
+}
+
+#[derive(Default)]
+pub struct Preview(Mutex<Option<(String, Arc<Prototype>)>>);
+
+#[derive(Serialize)]
+pub struct PreviewLocation {
+    token: String,
+    entry: String,
+}
+
+impl Preview {
+    fn show(&self, prototype: Prototype) -> Result<PreviewLocation> {
+        let entry = prototype.entry.clone();
+        let token = Uuid::new_v4().to_string();
+        *self.0.lock().map_err(error)? = Some((token.clone(), Arc::new(prototype)));
+        Ok(PreviewLocation { token, entry })
+    }
+
+    fn get(&self, token: &str) -> Result<Arc<Prototype>> {
+        self.0
+            .lock()
+            .map_err(error)?
+            .as_ref()
+            .filter(|(id, _)| id == token)
+            .map(|(_, item)| Arc::clone(item))
+            .ok_or_else(|| "原型预览已失效，请重新打开".into())
+    }
+
+    fn release(&self, token: &str) -> Result<()> {
+        let mut active = self.0.lock().map_err(error)?;
+        if active.as_ref().is_some_and(|(id, _)| id == token) {
+            *active = None;
+        }
+        Ok(())
+    }
+}
+
+fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = fs::File::open(path).map_err(error)?;
+    if !file.metadata().map_err(error)?.is_file() {
+        return Err("请选择普通文件".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(error)?;
+    if bytes.len() > limit {
+        return Err("文件大小超过限制".into());
+    }
+    Ok(bytes)
+}
+
+fn extension(path: &str) -> String {
+    Path::new(path)
+        .extension()
+        .and_then(|part| part.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn image_type(name: &str) -> Option<&'static str> {
+    match extension(name).as_str() {
+        "png" => Some("image/png"),
+        "jpeg" | "jpg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
+fn content_type(name: &str) -> Option<&'static str> {
+    match extension(name).as_str() {
+        "html" | "htm" => Some("text/html; charset=utf-8"),
+        "js" | "mjs" => Some("text/javascript; charset=utf-8"),
+        "css" => Some("text/css; charset=utf-8"),
+        "svg" => Some("image/svg+xml"),
+        "ico" => Some("image/x-icon"),
+        "woff" => Some("font/woff"),
+        "woff2" => Some("font/woff2"),
+        "ttf" => Some("font/ttf"),
+        _ => image_type(name),
+    }
+}
+
+fn referenced_path(base: &str, raw: &str) -> Option<String> {
+    let raw = raw.trim().split(['?', '#']).next()?;
+    let decoded = percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .ok()?;
+    if decoded.is_empty() || decoded.contains([':', '\\', '\0']) || decoded.starts_with('/') {
+        return None;
+    }
+    let mut components = base.split('/').collect::<Vec<_>>();
+    components.pop();
+    for part in decoded.split('/') {
+        match part {
+            "" | "." => (),
+            ".." => {
+                components.pop()?;
+            }
+            name if name.starts_with('.') => return None,
+            name => components.push(name),
+        }
+    }
+    (!components.is_empty()).then(|| components.join("/"))
+}
+
+fn inside(root: &Path, relative: &str) -> Result<PathBuf> {
+    let path = Path::new(relative);
+    if !path
+        .components()
+        .all(|item| matches!(item, Component::Normal(_)))
+    {
+        return Err("资源路径无效".into());
+    }
+    let path = root.join(path).canonicalize().map_err(error)?;
+    if !path.starts_with(root) {
+        return Err("资源必须位于源文件目录内".into());
+    }
+    Ok(path)
+}
+
+fn build_prototype(path: PathBuf) -> Result<Prototype> {
+    static REFERENCES: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)(?:\b(?:src|href)\s*=\s*|\burl\(\s*|@import\s+|\bfrom\s+|\bimport\s+)[\"']?([^\"'<>\s)]+)"#).unwrap()
+    });
+    let entry = path
+        .file_name()
+        .and_then(|p| p.to_str())
+        .ok_or("原型文件名无效")?
+        .to_owned();
+    if !matches!(extension(&entry).as_str(), "html" | "htm") {
+        return Err("请选择本地 HTML 原型".into());
+    }
+    let root = path
+        .parent()
+        .ok_or("原型目录无效")?
+        .canonicalize()
+        .map_err(error)?;
+    let mut pending = vec![entry.clone()];
+    let mut files = HashMap::new();
+    let mut visited = HashSet::new();
+    let mut total = 0;
+    while let Some(name) = pending.pop() {
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        if visited.len() > 256 {
+            return Err("原型资源超过 256 个".into());
+        }
+        let path = match inside(&root, &name) {
+            Ok(path) => path,
+            Err(_) if name != entry => continue,
+            Err(err) => return Err(err),
+        };
+        let data = read_bounded(&path, ASSET_LIMIT.min(PACKAGE_LIMIT - total))?;
+        total += data.len();
+        if matches!(
+            extension(&name).as_str(),
+            "html" | "htm" | "css" | "js" | "mjs"
+        ) {
+            let text = std::str::from_utf8(&data).map_err(|_| "原型文本资源须使用 UTF-8 编码")?;
+            let references = REFERENCES
+                .captures_iter(text)
+                .filter_map(|item| referenced_path(&name, &item[1]))
+                .filter(|relative| content_type(relative).is_some());
+            pending.extend(references);
+        }
+        files.insert(name, data);
+    }
+    Ok(Prototype { entry, files })
+}
+
+pub fn serve_preview(
+    context: tauri::UriSchemeContext<'_, tauri::Wry>,
+    request: http::Request<Vec<u8>>,
+) -> http::Response<Vec<u8>> {
+    let found = (|| {
+        if request.method() != http::Method::GET {
+            return None;
+        }
+        let (token, encoded) = request.uri().path().strip_prefix('/')?.split_once('/')?;
+        let relative = percent_encoding::percent_decode_str(encoded)
+            .decode_utf8()
+            .ok()?;
+        let preview = context.app_handle().state::<Preview>().get(token).ok()?;
+        let mime = content_type(&relative)?;
+        let data = preview.files.get(relative.as_ref())?;
+        Some((mime, data.clone()))
+    })();
+    let builder = http::Response::builder()
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Referrer-Policy", "no-referrer")
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline' almanac-preview: http://almanac-preview.localhost; style-src 'unsafe-inline' almanac-preview: http://almanac-preview.localhost; img-src data: blob: almanac-preview: http://almanac-preview.localhost; font-src data: almanac-preview: http://almanac-preview.localhost; base-uri 'none'; form-action 'none'");
+    match found {
+        Some((mime, bytes)) => builder.header("Content-Type", mime).body(bytes),
+        None => builder.status(404).body(Vec::new()),
+    }
+    .expect("static preview headers")
+}
+
+#[tauri::command]
+pub async fn list_documents(app: tauri::AppHandle) -> Result<Vec<Summary>> {
+    access(app, |store| {
+        let mut query = store
+            .db
+            .prepare(
+                "SELECT d.id,d.name,g.project,g.iteration FROM documents d
+                LEFT JOIN document_groups g ON g.document=d.id
+                ORDER BY d.updated_at DESC,d.rowid DESC",
+            )
+            .map_err(error)?;
+        let rows = query
+            .query_map([], |row| {
+                Ok(Summary {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    group: DocumentGroup::read(row, 2)?,
+                })
+            })
+            .map_err(error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn read_document(app: tauri::AppHandle, id: String) -> Result<Document> {
+    access(app, move |store| {
+        let (name, markdown, prototype, group) = store
+            .db
+            .query_row(
+                "SELECT d.name,d.markdown,d.prototype,g.project,g.iteration FROM documents d
+                 LEFT JOIN document_groups g ON g.document=d.id WHERE d.id=?1",
+                [&id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        DocumentGroup::read(row, 3)?,
+                    ))
+                },
+            )
+            .map_err(error)?;
+        let mut query = store
+            .db
+            .prepare("SELECT name FROM document_assets WHERE document=?1")
+            .map_err(error)?;
+        let images = query
+            .query_map([&id], |row| row.get(0))
+            .map_err(error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(error)?;
+        Ok(Document {
+            name,
+            markdown,
+            prototype,
+            images,
+            group,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn load_document_source(path: PathBuf) -> Result<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !matches!(
+            extension(&path.to_string_lossy()).as_str(),
+            "md" | "markdown"
+        ) {
+            return Err("请选择 Markdown 文件".into());
+        }
+        String::from_utf8(read_bounded(&path, TEXT_LIMIT)?)
+            .map_err(|_| "Markdown 文件须使用 UTF-8 编码".into())
+    })
+    .await
+    .map_err(error)?
+}
+
+#[tauri::command]
+pub async fn load_document_image(path: PathBuf, reference: String) -> Result<Response> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = path
+            .parent()
+            .ok_or("文档目录无效")?
+            .canonicalize()
+            .map_err(error)?;
+        let relative = referenced_path("", &reference).ok_or("资源路径无效")?;
+        if image_type(&relative).is_none() {
+            return Err("图片格式暂不支持".into());
+        }
+        Ok(Response::new(read_bounded(
+            &inside(&root, &relative)?,
+            ASSET_LIMIT,
+        )?))
+    })
+    .await
+    .map_err(error)?
+}
+
+#[tauri::command]
+pub async fn document_image(app: tauri::AppHandle, id: String, name: String) -> Result<Response> {
+    access(app, move |store| {
+        let data: Vec<u8> = store
+            .db
+            .query_row(
+                "SELECT data FROM document_assets WHERE document=?1 AND name=?2",
+                [&id, &name],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
+        Ok(Response::new(data))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn prepare_document_prototype(
+    app: tauri::AppHandle,
+    path: PathBuf,
+) -> Result<PreviewLocation> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Preview>().show(build_prototype(path)?)
+    })
+    .await
+    .map_err(error)?
+}
+
+#[tauri::command]
+pub fn release_document_prototype(preview: tauri::State<'_, Preview>, token: String) -> Result<()> {
+    preview.release(&token)
+}
+
+#[tauri::command]
+pub async fn open_document_prototype(app: tauri::AppHandle, id: String) -> Result<PreviewLocation> {
+    let handle = app.clone();
+    access(app, move |store| {
+        let entry = store
+            .db
+            .query_row(
+                "SELECT prototype FROM documents WHERE id=?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
+        let mut query = store
+            .db
+            .prepare("SELECT path,data FROM document_prototype_files WHERE document=?1")
+            .map_err(error)?;
+        let files = query
+            .query_map([&id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(error)?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()
+            .map_err(error)?;
+        handle.state::<Preview>().show(Prototype { entry, files })
+    })
+    .await
+}
+
+fn image_name(name: &str) -> bool {
+    let path = Path::new(name);
+    path.file_stem()
+        .and_then(|part| part.to_str())
+        .is_some_and(|part| Uuid::parse_str(part).is_ok())
+        && !name.contains(['/', '\\'])
+        && image_type(name).is_some()
+}
+
+fn document_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.chars().count() > 240
+        || name.chars().any(char::is_control)
+        || name.contains(['/', '\\'])
+    {
+        return Err("文档名称无效或超出限制".into());
+    }
+    Ok(name)
+}
+
+fn rename_saved_document(db: &Connection, id: &str, name: &str) -> Result<String> {
+    let name = document_name(name)?;
+    let updated = db
+        .execute(
+            "UPDATE documents SET name=?2 WHERE id=?1",
+            params![id, name],
+        )
+        .map_err(error)?;
+    if updated != 1 {
+        return Err("文档已不存在".into());
+    }
+    Ok(name.to_owned())
+}
+
+fn remove_saved_document(db: &Connection, id: &str) -> Result<()> {
+    let updated = db
+        .execute("DELETE FROM documents WHERE id=?1", [id])
+        .map_err(error)?;
+    if updated != 1 {
+        return Err("文档已不存在".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn rename_document(app: tauri::AppHandle, id: Uuid, name: String) -> Result<String> {
+    access(app, move |store| {
+        rename_saved_document(&store.db, &id.to_string(), &name)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_document(app: tauri::AppHandle, id: Uuid) -> Result<()> {
+    access(app, move |store| {
+        remove_saved_document(&store.db, &id.to_string())
+    })
+    .await
+}
+
+fn markdown_copy_name(title: &str) -> String {
+    let extension = extension(title);
+    let (stem, suffix) = if matches!(extension.as_str(), "md" | "markdown") {
+        let (stem, suffix) = title.rsplit_once('.').expect("known extension");
+        (stem, suffix)
+    } else {
+        (title, "md")
+    };
+    let mut safe = String::new();
+    for ch in stem.chars() {
+        if safe.len() + ch.len_utf8() > 80 {
+            break;
+        }
+        safe.push(if ch.is_control() || "<>:\"/\\|?*".contains(ch) {
+            '_'
+        } else {
+            ch
+        });
+    }
+    let trimmed = safe.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    if trimmed.is_empty() {
+        return format!("文档.{suffix}");
+    }
+    let base = trimmed
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    {
+        return format!("文档-{trimmed}.{suffix}");
+    }
+    format!("{trimmed}.{suffix}")
+}
+
+fn write_markdown_copy(db: &Connection, id: &str, directory: &Path) -> Result<()> {
+    let (title, markdown): (String, String) = db
+        .query_row(
+            "SELECT name,markdown FROM documents WHERE id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(error)?
+        .ok_or("文档已不存在")?;
+    let asset_name = format!("{ASSET_PREFIX}{id}");
+    let asset_dir = directory.join(&asset_name);
+    let mut query = db
+        .prepare("SELECT name, data FROM document_assets WHERE document=?1")
+        .map_err(error)?;
+    let mut rows = query.query([id]).map_err(error)?;
+    let mut created = false;
+    while let Some(row) = rows.next().map_err(error)? {
+        let name: String = row.get(0).map_err(error)?;
+        if !image_name(&name) || !markdown.contains(&format!("{asset_name}/{name}")) {
+            continue;
+        }
+        if !created {
+            fs::create_dir(&asset_dir).map_err(error)?;
+            created = true;
+        }
+        let bytes: Vec<u8> = row.get(1).map_err(error)?;
+        fs::File::create_new(asset_dir.join(name))
+            .map_err(error)?
+            .write_all(&bytes)
+            .map_err(error)?;
+    }
+    fs::File::create_new(directory.join(markdown_copy_name(&title)))
+        .map_err(error)?
+        .write_all(markdown.as_bytes())
+        .map_err(error)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_document_folder(app: tauri::AppHandle, id: Uuid) -> Result<()> {
+    #[cfg(not(target_os = "windows"))]
+    let folder = app
+        .path()
+        .app_cache_dir()
+        .map_err(error)?
+        .join("document-copies");
+    access(app, move |store| {
+        #[cfg(target_os = "windows")]
+        let folder = store
+            .path
+            .parent()
+            .ok_or("数据目录无效")?
+            .join("document-copies");
+        // Use a freshly created private child, so an existing exported copy,
+        // guessed filename, or a symlink can never be overwritten by the IPC.
+        fs::create_dir_all(&folder).map_err(error)?;
+        if !fs::symlink_metadata(&folder)
+            .map_err(error)?
+            .file_type()
+            .is_dir()
+        {
+            return Err("文档副本目录无效".into());
+        }
+        let copy = tempfile::Builder::new()
+            .prefix("文档-")
+            .tempdir_in(folder)
+            .map_err(error)?;
+        write_markdown_copy(&store.db, &id.to_string(), copy.path())?;
+        crate::open_local_folder(copy.path())?;
+        let _kept = copy.keep();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_document(app: tauri::AppHandle, draft: Draft) -> Result<()> {
+    let prototype = match draft.prototype_token.as_deref() {
+        None | Some("") => None,
+        Some(token) => Some(app.state::<Preview>().get(token)?),
+    };
+    access(app, move |store| {
+        let id = draft.id.to_string();
+        let name = document_name(&draft.name)?;
+        if draft.markdown.len() > TEXT_LIMIT {
+            return Err("文档内容超出大小限制".into());
+        }
+        let tx = store.db.transaction().map_err(error)?;
+        let current = tx.query_row(
+            "SELECT d.name,d.markdown,d.prototype,g.project,g.iteration FROM documents d
+             LEFT JOIN document_groups g ON g.document=d.id WHERE d.id=?1",
+            [&id],
+            |row| Ok(SavedDocument {
+                name: row.get(0)?, markdown: row.get(1)?, prototype: row.get(2)?,
+                group: DocumentGroup::read(row, 3)?,
+            }),
+        ).optional().map_err(error)?;
+        if current != draft.original {
+            return Err("该文档已被其他操作修改或移除。当前更改已保留，请先复制需要保留的内容。".into());
+        }
+        tx.execute(
+            "INSERT INTO documents (id,name,markdown) VALUES (?1,?2,?3)
+            ON CONFLICT(id) DO UPDATE SET name=excluded.name,markdown=excluded.markdown,updated_at=unixepoch()",
+            params![id, name, draft.markdown],
+        ).map_err(error)?;
+        if let Some(mut group) = draft.group {
+            group.iteration = group.iteration.map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty());
+            if let Some(project) = &group.project {
+                let previous = current.as_ref().and_then(|item| item.group.project.as_ref());
+                if previous != Some(project) {
+                    let exists = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM records WHERE id=?1 AND kind='project')",
+                        [project], |row| row.get::<_, bool>(0),
+                    ).map_err(error)?;
+                    if !exists { return Err("所选项目已不存在，请重新选择".into()); }
+                }
+            } else if group.iteration.is_some() {
+                return Err("请先选择项目，再填写迭代".into());
+            }
+            if group.iteration.as_ref().is_some_and(|value| value.chars().count() > 50 || value.contains(['\r', '\n'])) {
+                return Err("迭代名称不能超过 50 个字符".into());
+            }
+            group.write(&tx, &id)?;
+        }
+        if draft.prototype_token.is_some() {
+            tx.execute("DELETE FROM document_prototype_files WHERE document=?1", [&id]).map_err(error)?;
+            tx.execute("UPDATE documents SET prototype=?2 WHERE id=?1", params![id, prototype.as_ref().map(|item| &item.entry)]).map_err(error)?;
+            if let Some(prototype) = prototype {
+                for (path, data) in &prototype.files {
+                    tx.execute("INSERT INTO document_prototype_files VALUES (?1,?2,?3)", params![id, path, data]).map_err(error)?;
+                }
+            }
+        }
+        let mut total = 0;
+        for image in draft.images {
+            if !image_name(&image.name) || image.data.len() > ASSET_LIMIT.div_ceil(3) * 4 {
+                return Err("文档图片无效或超过大小限制".into());
+            }
+            let data = STANDARD.decode(image.data).map_err(error)?;
+            total += data.len();
+            if data.len() > ASSET_LIMIT || total > PACKAGE_LIMIT {
+                return Err("文档图片超过大小限制".into());
+            }
+            tx.execute("INSERT INTO document_assets VALUES (?1,?2,?3)
+                ON CONFLICT(document,name) DO NOTHING", params![id, image.name, data]).map_err(error)?;
+        }
+        tx.commit().map_err(error)
+    }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_preview_release_cannot_clear_the_new_prototype() {
+        let preview = Preview::default();
+        let show = || {
+            preview
+                .show(Prototype {
+                    entry: "index.html".into(),
+                    files: HashMap::from([("index.html".into(), vec![1, 2, 3])]),
+                })
+                .unwrap()
+        };
+        let old = show();
+        let current = show();
+        let bytes = Arc::downgrade(&preview.get(&current.token).unwrap());
+        preview.release(&old.token).unwrap();
+        assert!(bytes.upgrade().is_some());
+        preview.release(&current.token).unwrap();
+        assert!(bytes.upgrade().is_none());
+    }
+
+    #[test]
+    fn right_click_rename_preserves_content_and_delete_cascades_only_target() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        ensure_tables(&db).unwrap();
+        db.execute_batch(
+            "INSERT INTO documents(id,name,markdown,prototype,updated_at)
+                 VALUES ('target','原文.md','# 正文','index.html',123),('untouched','另一份.md','# 另一份',NULL,456);
+             INSERT INTO document_groups(document,project,iteration) VALUES ('target','project','2');
+             INSERT INTO document_assets(document,name,data) VALUES ('target','pic.png',x'0001');
+             INSERT INTO document_prototype_files(document,path,data) VALUES ('target','index.html',x'02');"
+        ).unwrap();
+        assert!(rename_saved_document(&db, "target", "../outside.md").is_err());
+        assert!(rename_saved_document(&db, "missing", "名称.md").is_err());
+        assert_eq!(
+            rename_saved_document(&db, "target", "  改名.md  ").unwrap(),
+            "改名.md"
+        );
+        let stored: (String, String, String, u32) = db
+            .query_row(
+                "SELECT name,markdown,prototype,updated_at FROM documents WHERE id='target'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            stored,
+            ("改名.md".into(), "# 正文".into(), "index.html".into(), 123)
+        );
+        for table in [
+            "document_groups",
+            "document_assets",
+            "document_prototype_files",
+        ] {
+            assert_eq!(
+                db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
+                    .get::<_, u32>(0))
+                    .unwrap(),
+                1
+            );
+        }
+        remove_saved_document(&db, "target").unwrap();
+        assert!(remove_saved_document(&db, "target").is_err());
+        for table in [
+            "document_groups",
+            "document_assets",
+            "document_prototype_files",
+        ] {
+            assert_eq!(
+                db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r
+                    .get::<_, u32>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        assert_eq!(
+            db.query_row("SELECT id FROM documents", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "untouched"
+        );
+    }
+
+    #[test]
+    fn saved_copy_contains_only_saved_markdown_and_referenced_assets() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+        ensure_tables(&db).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let image = format!("{}.png", Uuid::new_v4());
+        let unused = format!("{}.png", Uuid::new_v4());
+        let assets = format!("{ASSET_PREFIX}{id}");
+        let markdown = format!("# 原文\n\n![示意]({assets}/{image})");
+        db.execute(
+            "INSERT INTO documents(id,name,markdown) VALUES (?1,?2,?3)",
+            params![id, "CON.md", markdown],
+        )
+        .unwrap();
+        for name in [&image, &unused] {
+            db.execute(
+                "INSERT INTO document_assets(document,name,data) VALUES (?1,?2,x'010203')",
+                params![id, name],
+            )
+            .unwrap();
+        }
+        let folder = tempfile::tempdir().unwrap();
+        write_markdown_copy(&db, &id, folder.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(folder.path().join("文档-CON.md")).unwrap(),
+            markdown
+        );
+        assert_eq!(
+            fs::read(folder.path().join(&assets).join(&image)).unwrap(),
+            [1, 2, 3]
+        );
+        assert!(!folder.path().join(&assets).join(&unused).exists());
+        assert!(
+            write_markdown_copy(&db, &id, folder.path()).is_err(),
+            "copy must never overwrite existing paths"
+        );
+        assert_eq!(markdown_copy_name("报告?草稿"), "报告_草稿.md");
+    }
+
+    #[test]
+    fn prototype_copies_declared_local_resources_without_parent_paths() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("prototype");
+        fs::create_dir_all(root.join("assets")).unwrap();
+        fs::write(folder.path().join("outside.js"), "outside").unwrap();
+        fs::write(root.join("unused.js"), "unreferenced").unwrap();
+        fs::write(
+            root.join("assets/ui.css"),
+            "body { background: url(bg.png) }",
+        )
+        .unwrap();
+        fs::write(root.join("assets/bg.png"), [1, 2, 3]).unwrap();
+        fs::write(
+            root.join("index.html"),
+            r#"<link href="assets/ui.css"><script src="../outside.js"></script>"#,
+        )
+        .unwrap();
+
+        let prototype = build_prototype(root.join("index.html")).unwrap();
+        let files = prototype
+            .files
+            .keys()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        assert_eq!(
+            files,
+            HashSet::from(["index.html", "assets/ui.css", "assets/bg.png"])
+        );
+        assert!(referenced_path("", "%2e%2e/outside.js").is_none());
+    }
+
+    #[test]
+    fn legacy_documents_gain_optional_groups_and_can_be_moved_or_ungrouped() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE documents (
+                 id TEXT PRIMARY KEY, name TEXT NOT NULL, markdown TEXT NOT NULL,
+                 prototype TEXT, updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+             );
+             INSERT INTO documents(id,name,markdown) VALUES ('example','原文.md','# 原文');",
+        )
+        .unwrap();
+        ensure_tables(&db).unwrap();
+        let read = || {
+            db.query_row(
+            "SELECT g.project,g.iteration FROM documents d LEFT JOIN document_groups g ON d.id=g.document
+             WHERE d.id='example'", [], |row| DocumentGroup::read(row, 0),
+        ).unwrap()
+        };
+        assert!(read() == DocumentGroup::default());
+
+        let group = DocumentGroup {
+            project: Some("project".into()),
+            iteration: Some("迭代 2".into()),
+        };
+        group.write(&db, "example").unwrap();
+        ensure_tables(&db).unwrap();
+        assert!(read() == group);
+        DocumentGroup::default().write(&db, "example").unwrap();
+        assert!(read() == DocumentGroup::default());
+        let markdown: String = db
+            .query_row(
+                "SELECT markdown FROM documents WHERE id='example'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(markdown, "# 原文");
+    }
+}

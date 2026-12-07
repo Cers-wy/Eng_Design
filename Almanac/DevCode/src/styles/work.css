@@ -33,9 +33,10 @@
 }
 .inspector-property > span:first-child, .inspector-section h4 { color: var(--ink-3); }
 .inspector-property > span:last-child { overflow-wrap: anywhere; }
-.inspector-property select {
-  width: 100%; min-width: 0; padding: 4px 8px; min-height: 30px; color: var(--ink);
-  border: 1px solid var(--workspace-edge); border-radius: 6px; background: var(--workspace-surface);
+.inspector-select .field-label, .inspector-select .field-error { display: none; }
+.inspector-select .select-field { width: 100%; min-width: 0; }
+.inspector-select .select-trigger {
+  width: 100%; min-width: 0; min-height: 30px; padding: 4px 8px; border-radius: 6px;
 }
 .inspector-section { padding-block-start: 12px; margin-block-start: 12px; border-top: 1px solid var(--workspace-edge); }
 .inspector-section h4 { margin: 0 0 6px; font-size: var(--font-size-small); font-weight: 600; }
@@ -240,7 +241,9 @@ details summary { cursor: pointer; padding-bottom: 8px; }
   --event-surface: color-mix(in srgb, var(--event-ink) var(--palette-wash), var(--floating-surface));
   background: var(--event-surface);
 }
-.timed-event .calendar-event:focus-within { outline: 2px solid var(--event-ink, var(--brand-d)); outline-offset: -2px; }
+.timed-event .calendar-event:has(.event-title:focus-visible) {
+  background-color: color-mix(in srgb, var(--event-ink) 30%, var(--event-bg));
+}
 .timed-event .event-title { padding: 4px 8px; line-height: 16px; }
 .timed-event .event-title:focus-visible { outline: none; }
 .timed-event .event-name, .timed-event .event-meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -259,7 +262,7 @@ details summary { cursor: pointer; padding-bottom: 8px; }
 .calendar-drag-preview .calendar-event { box-shadow: var(--sh-2); }
 .calendar-drag-time {
   position: absolute; inset: 0 auto auto 0; border-radius: 8px; padding: 4px 8px;
-  background: var(--tooltip, var(--ink)); color: white; white-space: nowrap; font-size: var(--font-size-small); font-variant-numeric: tabular-nums;
+  background: var(--tooltip, var(--ink)); color: var(--tooltip-text, white); white-space: nowrap; font-size: var(--font-size-small); font-variant-numeric: tabular-nums;
 }
 @media (hover: hover) and (pointer: fine) {
   .timed-event .calendar-event:hover { background: color-mix(in srgb, var(--event-surface), var(--event-ink, var(--brand-d)) 8%); }
@@ -302,7 +305,7 @@ details summary { cursor: pointer; padding-bottom: 8px; }
 .gantt-bar.dragging { cursor: grabbing; }
 .gantt-drag-date {
   pointer-events: none; position: fixed; z-index: 5; padding: 4px 8px; border-radius: 6px;
-  color: white; background: var(--tooltip, #262443); font-size: var(--font-size-small); white-space: nowrap;
+  color: var(--tooltip-text, white); background: var(--tooltip, #262443); font-size: var(--font-size-small); white-space: nowrap;
 }
 .gantt-bar.late { background: var(--red-50); color: var(--red); }
 .gantt-bar.done { background: var(--green-50); color: var(--green); }

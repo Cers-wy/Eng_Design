@@ -16,7 +16,7 @@ function adjustTime(start, end, delta, resize) {
   return [next, next + (end - start)];
 }
 
-export function connectCalendar(calendar, canMove, save) {
+export function connectCalendar(calendar, canMove, save, virtual) {
   const scroll = calendar.querySelector('.time-scroll');
   const grid = scroll.querySelector('.time-grid');
   const days = [...grid.querySelectorAll('.time-day')];
@@ -38,11 +38,12 @@ export function connectCalendar(calendar, canMove, save) {
   }
 
   function dropLane(day, x, card, start, end) {
-    const overlaps = [...day.children].filter(element => element !== card &&
-      Number(element.dataset.end) > start && Number(element.dataset.start) < end);
+    const intervals = virtual ? virtual.intervals(day, card.dataset.calendarTask)
+      : [...day.children].filter(element => element !== card).map(element => [Number(element.dataset.start), Number(element.dataset.end)]);
+    const overlaps = intervals.filter(([from, to]) => from < end && to > start);
     if (!overlaps.length) return undefined;
-    const points = overlaps.flatMap(element => [
-      [Math.max(start, Number(element.dataset.start)), 1], [Math.min(end, Number(element.dataset.end)), -1],
+    const points = overlaps.flatMap(([from, to]) => [
+      [Math.max(start, from), 1], [Math.min(end, to), -1],
     ]).sort(([a, changeA], [b, changeB]) => a - b || changeA - changeB);
     let active = 1;
     let lanes = 1;
