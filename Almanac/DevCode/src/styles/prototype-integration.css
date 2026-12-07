@@ -22,7 +22,7 @@
 }
 .almanac-light { --chrome-ink: #fff; }
 .almanac-view .slot-page { max-width: 1080px; padding: 24px; }
-.almanac-view .settings-page-shell { width: 100%; margin-inline: 0; }
+.almanac-view .settings-page-shell { width: 100%; max-width: none; margin-inline: 0; }
 /* Reserve the same width even when WebKit ignores the gutter for a custom scrollbar. */
 #main-canvas:has(> [data-settings-workspace]) { overflow-y: scroll; scrollbar-gutter: stable; }
 .almanac-view .calendar-host { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 16px 20px; }
@@ -89,15 +89,21 @@
 }
 #modal.almanac-dialog.compact { width: min(400px, calc(100vw - 28px)); }
 #modal.almanac-dialog.compact.delete-confirmation { width: min(380px, calc(100vw - 28px)); }
+#modal.almanac-dialog.compact .modal-foot .actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(66px, 1fr);
+  max-width: 100%;
+}
 #modal.almanac-dialog.delete-confirmation .modal-head h2 {
   font-size: 16px; white-space: normal;
 }
-#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button) {
+#modal.almanac-dialog .modal-foot .actions > .dialog-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: auto;
-  min-width: 72px;
+  min-width: 66px;
   height: 32px;
   min-height: 32px;
   padding: 0 14px;
@@ -112,35 +118,35 @@
   color: var(--text-primary);
   transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease;
 }
-#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button):hover:not(:disabled) {
+#modal.almanac-dialog .modal-foot .actions > .dialog-button:hover:not(:disabled) {
   background: var(--bg-active);
   color: var(--text-bright);
 }
-#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button):focus-visible {
+#modal.almanac-dialog .modal-foot .actions > .dialog-button:focus-visible {
   outline: none;
   box-shadow: none;
   background: var(--bg-active);
   color: var(--text-bright);
 }
-#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button).is-primary {
+#modal.almanac-dialog .modal-foot .actions > .dialog-button.is-primary {
   background: var(--accent-indigo);
   color: #fff;
 }
-#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button).is-primary:hover:not(:disabled),
-#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button).is-primary:focus-visible {
+#modal.almanac-dialog .modal-foot .actions > .dialog-button.is-primary:hover:not(:disabled),
+#modal.almanac-dialog .modal-foot .actions > .dialog-button.is-primary:focus-visible {
   background: color-mix(in srgb, var(--accent-indigo) 86%, #fff);
   color: #fff;
 }
-#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button).is-destructive {
+#modal.almanac-dialog .modal-foot .actions > .dialog-button.is-destructive {
   background: var(--red-50);
   color: var(--red);
 }
-#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button).is-destructive:hover:not(:disabled),
-#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button).is-destructive:focus-visible {
+#modal.almanac-dialog .modal-foot .actions > .dialog-button.is-destructive:hover:not(:disabled),
+#modal.almanac-dialog .modal-foot .actions > .dialog-button.is-destructive:focus-visible {
   background: color-mix(in srgb, var(--red) 24%, var(--bg-elevated));
   color: var(--red);
 }
-#modal.almanac-dialog .modal-foot .actions > :is(.dialog-button, .confirm-dialog-button):disabled {
+#modal.almanac-dialog .modal-foot .actions > .dialog-button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -312,14 +318,29 @@
 }
 
 /* The same reference components are used in the desktop-only workspaces. */
-#app.sidebar-collapsed .sidebar-nav { padding-right: 0; }
 /* The footer is outside the scrolling/clip container. The same sidebar grid
    anchors it to the bottom for both native resize directions. */
 #app .sidebar:has(> .sidebar-settings) { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 #app .sidebar:has(> .sidebar-settings) > .sidebar-nav { min-height: 0; }
 #app .sidebar > .sidebar-settings { padding-top: 8px; margin-top: 8px; min-width: 0; }
-#app .nav-item > .ico { width: 15px; height: 15px; }
-#app.sidebar-collapsed .nav-item > .ico { width: 21px; height: 21px; stroke-width: 1.65; }
+#app .sidebar { --nav-icon-size: 22px; padding-inline: 10px; overflow-x: clip; }
+#app .sidebar-nav { padding-inline: 0; }
+#app .sidebar .nav-section { gap: 2px; }
+#app .sidebar :is(.sidebar-header, .sidebar-brand, .nav-item, .nav-group > summary) {
+  justify-content: flex-start;
+}
+#app .sidebar :is(.sidebar-brand, .nav-item, .nav-group > summary) { padding-inline: 7px; }
+#app .sidebar .nav-item {
+  height: 36px;
+  background: var(--nav-item-background);
+  box-shadow: var(--nav-item-shadow);
+}
+#app.sidebar-collapsed .nav-item::before { content: none; }
+#app .sidebar :is(.nav-item > .ico, .nav-group > summary > .chev) {
+  width: var(--nav-icon-size); height: var(--nav-icon-size); flex: none; margin-inline: 0;
+}
+#app .sidebar .brand-logo { background: transparent; }
+#app .sidebar .nav-group > summary > .chev { order: -1; }
 #app .nav-item[aria-current="page"] > .ico { color: var(--text-bright); }
 #app .nav-item:focus-visible { outline-offset: -2px; }
 #app .location-icon > .ico { display: block; }

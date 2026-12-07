@@ -55,3 +55,35 @@
 }
 .filter-checkboxes .check:hover { background: var(--surface); }
 .filter-checkboxes .check:focus-within { background: var(--brand-50); }
+
+.filter-popover.filter-more { width: min(520px, calc(100vw - 16px)); }
+.filter-more h2 { border-bottom: 0; }
+.filter-more-layout {
+  display: grid;
+  grid-template-columns: minmax(112px, 32%) minmax(0, 1fr);
+  min-height: 0;
+}
+.filter-sections {
+  display: flex; flex-direction: column; gap: 2px;
+  overflow: auto; overscroll-behavior: contain; padding: 4px 8px 8px;
+  border-inline-end: 1px solid var(--separator-edge);
+}
+.filter-sections button {
+  flex: none; min-height: 32px; padding: 4px 8px 4px 20px; position: relative;
+  border-radius: var(--radius-sm); text-align: start; color: var(--text-muted); font-size: var(--font-size-ui);
+}
+.filter-sections button:is(:hover, :focus-visible, [aria-selected="true"]) {
+  color: var(--text-bright); background: var(--bg-active); outline: none;
+}
+.filter-sections button[data-filter-filled]::before {
+  content: ""; position: absolute; inset-inline-start: 8px; top: calc(50% - 3px);
+  width: 6px; height: 6px; border-radius: 50%; background: var(--accent-indigo-bright);
+}
+.filter-more .filter-fields { display: block; min-height: min(168px, 26vh); padding: 8px 14px; }
+.filter-more [role="tabpanel"] { display: grid; gap: 8px; }
+.filter-more footer { border-top: 0; }
+.filter-more footer > button { width: auto; min-width: 64px; padding-inline: 8px; border-radius: var(--radius-sm); }
+.filter-more footer > [data-action="reset-filter"] { margin-inline-end: auto; color: var(--text-muted); }
+.filter-more footer > button:is(:hover, :focus-visible) { background: var(--bg-active); outline: none; }
+.filter-more footer > .is-primary { color: white; background: var(--accent-indigo); }
+.filter-more footer > .is-primary:is(:hover, :focus-visible) { background: var(--accent-indigo-bright); }

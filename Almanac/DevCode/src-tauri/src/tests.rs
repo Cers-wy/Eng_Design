@@ -437,3 +437,16 @@ fn scoped_snapshot_keeps_attachment_order_and_scope() {
     assert!(!reqs.contains("first.txt"));
     assert!(!store.snapshot_scope("home").unwrap().to_string().contains("other.txt"));
 }
+
+#[test]
+fn external_url_validation_allows_web_and_mailto_only() {
+    assert_eq!(
+        crate::validate_external_url(" https://example.com/path?a=1&b=2 ").unwrap(),
+        "https://example.com/path?a=1&b=2"
+    );
+    assert!(crate::validate_external_url("http://example.com").is_ok());
+    assert!(crate::validate_external_url("mailto:test@example.com").is_ok());
+    assert!(crate::validate_external_url("file:///etc/passwd").is_err());
+    assert!(crate::validate_external_url("javascript:alert(1)").is_err());
+    assert!(crate::validate_external_url("not a url").is_err());
+}

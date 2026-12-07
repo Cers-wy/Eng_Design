@@ -62,7 +62,10 @@ export default defineConfig({
     __ALMANAC_BUILD_TIME__: JSON.stringify(buildTime.toISOString()),
   },
   clearScreen: false,
-  server: { fs: { allow: [fileURLToPath(new URL('..', import.meta.url))] } },
+  server: {
+    fs: { allow: [fileURLToPath(new URL('..', import.meta.url))] },
+    watch: { ignored: ['**/.local/**', '**/src-tauri/target/**'] },
+  },
   build: { target: 'es2022', reportCompressedSize: false },
   plugins: [{
     name: 'scoped-legacy-css',

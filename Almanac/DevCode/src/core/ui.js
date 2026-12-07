@@ -90,13 +90,14 @@ export function select(label, key, value, entries, attrs = '', emptyLabel = '不
     [entries.find(([id]) => String(value ?? '') === String(id)) || entries[0]].filter(Boolean);
   const selected = new Set(current.map(([id]) => id));
   const caption = current.map(([, title]) => title).join('、') || (multiple ? emptyLabel : '');
+  // Keep form values and validation in a hidden control. Only the themed trigger is interactive.
   return `<div class="field select-field">
     ${fieldLabel(label, id)}
-    <select name="${esc(key)}" tabindex="-1" aria-hidden="true" ${multiple ? 'multiple' : ''} ${attrs}>${entries.map(([id, title]) =>
+    <select name="${esc(key)}" hidden ${multiple ? 'multiple' : ''} ${attrs}>${entries.map(([id, title]) =>
       `<option value="${esc(id)}"${selected.has(id) ? ' selected' : ''}>${esc(title)}</option>`).join('')}</select>
     <button id="${id}" class="select-trigger" type="button" data-picker="select" data-label="${esc(label)}"
       aria-label="${esc(`${requiredLabel(label, attrs)}，${caption}`)}" aria-haspopup="listbox" aria-expanded="false"
-      ${multiple ? `data-placeholder="${esc(emptyLabel)}"` : ''}>
+      ${multiple ? `data-placeholder="${esc(emptyLabel)}"` : ''} ${/(?:^|\s)disabled(?:\s|$)/.test(attrs) ? 'disabled' : ''}>
       <span>${esc(caption)}</span>${icon('chevron-down')}
     </button>
     ${fieldError(id)}
@@ -273,7 +274,8 @@ export function openModal(title, body, { actions = '', titleActions = '', wide =
         `<button type="button" class="dialog-button" data-action="close-modal">${esc(closeLabel)}</button>`}${actions}
     </div></footer></form>`;
   const form = dialog.querySelector('form');
-  if (!form.querySelector('[autofocus]')) form.querySelector('#modal-title').autofocus = true;
+  const heading = form.querySelector('#modal-title');
+  if (confirmation || !form.querySelector('[autofocus]')) heading.autofocus = true;
   dialog.addEventListener('almanac:close', finish, { signal });
   dialog.addEventListener('close', () => { if (!dialog.open) finish(); }, { signal });
   dialog.addEventListener('cancel', event => { event.preventDefault(); if (!busy) close(); }, { signal });
@@ -283,11 +285,10 @@ export function openModal(title, body, { actions = '', titleActions = '', wide =
   dialog.addEventListener('keydown', event => {
     if (event.key !== 'Escape') motion?.cancel();
     if (closing) event.preventDefault();
-    if (!explicitEscape || event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+    if (confirmation && event.target === heading && event.key === 'Enter') event.preventDefault();
+    if (!(explicitEscape || compact) || event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
         event.keyCode === 229 || busy || closing) return;
-    // Action-only dialogs can close even when the native WebView did not
-    // produce a dialog cancel event. Keep select/popover forms on their
-    // native Escape flow instead.
+    // An open picker consumes Escape before the event reaches the dialog.
     event.preventDefault();
     event.stopPropagation();
     close();

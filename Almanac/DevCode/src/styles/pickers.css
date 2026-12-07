@@ -1,8 +1,4 @@
 .select-field { position: relative; }
-.select-field > select {
-  position: absolute; inset: auto 0 0; width: 100%; height: 1px;
-  clip-path: inset(50%); pointer-events: none;
-}
 :is(.select-trigger, .date-trigger) {
   min-width: 0; min-height: var(--field-height); border: 0; border-radius: var(--control-radius);
   background: var(--field-surface); color: var(--ink); padding: 8px 12px;
@@ -13,7 +9,7 @@
 :is(.select-trigger, .date-trigger):not(:disabled):is(:hover, [aria-expanded="true"]) { background: var(--brand-100); }
 :is(.select-trigger, .date-trigger):active { background: var(--control-focus); }
 :is(.select-trigger, .date-trigger):focus-visible { outline: none; background: var(--control-focus); }
-.select-field:has(select:disabled) .select-trigger { opacity: .55; pointer-events: none; }
+.select-trigger:disabled { opacity: .55; }
 :is(.select-trigger, .date-trigger)[aria-invalid="true"] { background: var(--red-50); outline-color: var(--red); }
 .date-trigger { font-variant-numeric: tabular-nums; }
 .date-trigger[data-empty] { color: var(--ink-2); }

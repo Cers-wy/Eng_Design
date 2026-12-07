@@ -7,10 +7,6 @@
   padding: 2px; gap: 2px; flex: 0 1 auto; flex-wrap: wrap;
 }
 .view-toolbar .segments.joined .icon-btn { border-radius: 5px; box-shadow: none; height: 26px; }
-.view-toolbar .segments.joined .icon-btn[aria-pressed="true"] {
-  background: var(--workspace-surface); color: var(--brand-d);
-  box-shadow: inset 0 0 0 1px var(--workspace-edge);
-}
 .view-toolbar .work-actions { gap: 4px; }
 .work-view[data-work-view="list"] .table-wrap { border: 1px solid var(--workspace-edge); border-radius: 8px; }
 .work-view[data-work-view="list"] .link-button { max-width: min(42vw, 420px); }

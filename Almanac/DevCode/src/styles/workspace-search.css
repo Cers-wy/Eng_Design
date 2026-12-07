@@ -1,0 +1,23 @@
+#app .location-bar:has(> .workspace-search) { position: relative; }
+.location-bar:has(> .workspace-search) .location-subtitle { display: none; }
+.workspace-search {
+  position: absolute; inset-inline: 0; margin-inline: auto; width: min(36%, 320px); min-width: 0;
+  display: flex; align-items: center; border-radius: var(--radius-sm); background: var(--bg-control);
+}
+.workspace-search:focus-within { background: var(--bg-active); }
+.workspace-search-input { position: relative; flex: 1; min-width: 0; }
+.workspace-search-input svg {
+  position: absolute; inset-inline-start: 8px; top: 7px; width: 14px; height: 14px;
+  color: var(--text-muted); pointer-events: none;
+}
+.workspace-search-input input {
+  width: 100%; min-width: 0; height: var(--topbar-button-size);
+  padding: 0 8px 0 29px; border: 0; border-radius: inherit;
+  color: var(--text-primary); background: transparent; font-size: var(--font-size-ui);
+}
+.workspace-search-input input:focus { outline: none; }
+#app .workspace-search > #btn-filter { flex: none; }
+@media (max-width: 960px) {
+  #app .location-bar > .workspace-search { position: relative; flex: 1; width: auto; max-width: 320px; }
+  .location-bar:has(> .workspace-search) > .location-left { flex: 0 0 auto; }
+}

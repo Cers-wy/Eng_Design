@@ -4,6 +4,59 @@ import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
 
 const parser = new MarkdownIt({ html: true, linkify: false });
+
+const isCjkChar = code =>
+  (code >= 0x2E80 && code <= 0x9FFF) ||
+  (code >= 0xAC00 && code <= 0xD7AF) ||
+  (code >= 0xF900 && code <= 0xFAFF) ||
+  (code >= 0xFF00 && code <= 0xFFEF);
+
+// Allow CJK characters adjacent to punctuation to flank `*` and `~` delimiters
+// (e.g. `这是**“关键词”**测试`, `**关键词：**说明`, `这是**100%**测试`).
+class CjkStateInline extends parser.inline.State {
+  scanDelims(start, canSplitWord) {
+    const res = super.scanDelims(start, canSplitWord);
+    const marker = this.src.charCodeAt(start);
+    if (marker !== 0x2A && marker !== 0x7E) return res;
+    const posAfter = start + res.length;
+    const lastChar = start > 0 ? this.src.charCodeAt(start - 1) : 0x20;
+    const nextChar = posAfter < this.posMax ? this.src.charCodeAt(posAfter) : 0x20;
+    const beforeSpace = this.md.utils.isWhiteSpace(lastChar) || this.md.utils.isMdAsciiPunct(lastChar) === false && lastChar === 0x20;
+    const afterSpace = this.md.utils.isWhiteSpace(nextChar) || this.md.utils.isMdAsciiPunct(nextChar) === false && nextChar === 0x20;
+    if (!res.can_open && !afterSpace && isCjkChar(lastChar)) res.can_open = true;
+    if (!res.can_close && !beforeSpace && isCjkChar(nextChar)) res.can_close = true;
+    return res;
+  }
+}
+parser.inline.State = CjkStateInline;
+
+// GFM task list checkboxes (`- [ ] ` / `- [x] `).
+parser.core.ruler.after('inline', 'almanac_task_lists', state => {
+  const tokens = state.tokens;
+  for (let i = 2; i < tokens.length; i++) {
+    if (tokens[i].type !== 'inline' || tokens[i - 1].type !== 'paragraph_open' || tokens[i - 2].type !== 'list_item_open') continue;
+    const match = /^\[([ xX])\]\s+/.exec(tokens[i].content);
+    if (!match) continue;
+    const checked = match[1].toLowerCase() === 'x';
+    const firstChild = tokens[i].children?.[0];
+    if (!firstChild || firstChild.type !== 'text' || !firstChild.content.startsWith(match[0])) continue;
+    firstChild.content = firstChild.content.slice(match[0].length);
+    tokens[i].content = tokens[i].content.slice(match[0].length);
+    const checkbox = new state.Token('html_inline', '', 0);
+    checkbox.content = `<input class="task-list-checkbox" type="checkbox"${checked ? ' checked' : ''} disabled>`;
+    tokens[i].children.unshift(checkbox);
+    tokens[i - 2].attrJoin('class', 'task-list-item');
+    for (let j = i - 3; j >= 0; j--) {
+      if (tokens[j].type === 'bullet_list_open' && tokens[j].level === tokens[i - 2].level - 1) {
+        if (!(tokens[j].attrGet('class') || '').split(' ').includes('task-list')) {
+          tokens[j].attrJoin('class', 'task-list');
+        }
+        break;
+      }
+    }
+  }
+});
+
 for (const type of ['th_open', 'td_open']) {
   parser.renderer.rules[type] = (tokens, index, options, _env, renderer) => {
     const token = tokens[index];
@@ -12,7 +65,22 @@ for (const type of ['th_open', 'td_open']) {
     return renderer.renderToken(tokens, index, options);
   };
 }
-const converter = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-' }).use(gfm);
+const converter = new TurndownService({
+  headingStyle: 'atx',
+  codeBlockStyle: 'fenced',
+  bulletListMarker: '-',
+  emDelimiter: '*',
+  strongDelimiter: '**',
+  hr: '---',
+}).use(gfm);
+converter.addRule('strikethrough', {
+  filter: ['del', 's', 'strike'],
+  replacement: content => (content ? `~~${content}~~` : ''),
+});
+converter.addRule('taskListCheckbox', {
+  filter: node => node.nodeName === 'INPUT' && node.getAttribute('type') === 'checkbox',
+  replacement: (_content, node) => (node.checked || node.hasAttribute('checked') ? '[x] ' : '[ ] '),
+});
 const editableTokens = new Set(['paragraph_open', 'heading_open', 'bullet_list_open', 'ordered_list_open',
   'table_open', 'blockquote_open', 'fence', 'code_block']);
 
@@ -43,9 +111,9 @@ export function imageReferences(text) {
 function fragment(html) {
   return DOMPurify.sanitize(html, {
     RETURN_DOM_FRAGMENT: true,
-    ALLOWED_TAGS: ['a', 'blockquote', 'br', 'code', 'del', 'div', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-      'hr', 'img', 'li', 'ol', 'p', 'pre', 's', 'span', 'strong', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'],
-    ALLOWED_ATTR: ['alt', 'href', 'src', 'start', 'title', 'align'],
+    ALLOWED_TAGS: ['a', 'b', 'blockquote', 'br', 'code', 'del', 'div', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+      'hr', 'i', 'img', 'input', 'li', 'ol', 'p', 'pre', 's', 'span', 'strong', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'],
+    ALLOWED_ATTR: ['alt', 'href', 'src', 'start', 'title', 'align', 'type', 'checked', 'disabled', 'class'],
     ALLOW_DATA_ATTR: false,
   });
 }
@@ -108,6 +176,9 @@ export function typedBlockMarkdown(value) {
   if (fence) {
     const closing = text.trimEnd().split('\n').at(-1).trim();
     if (closing.length < fence[1].length || closing !== fence[1][0].repeat(closing.length)) return null;
+  } else if (/^ {0,3}([-*_])(?:\s*\1){2,}$/.test(text)) {
+    const blocks = markdownBlocks(text);
+    return blocks.length === 1 && blocks[0].html.startsWith('<hr') ? text : null;
   } else if (!/^(?: {0,3}(?:#{1,6}\s+\S|>\s*\S|(?:[-+*]|\d+[.)])\s+\S)|\s*\|[^\n]+\n)/.test(text)) return null;
   if (text.trimStart().startsWith('|') && !text.endsWith('|')) return null;
   const blocks = markdownBlocks(text);

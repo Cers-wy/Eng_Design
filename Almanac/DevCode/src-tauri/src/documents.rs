@@ -36,17 +36,18 @@ pub fn ensure_tables(db: &Connection) -> Result<()> {
             path TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(document,path)
         );",
     )
-    .map_err(error)
+    .map_err(error)?;
+    crate::prototypes::ensure_tables(db)
 }
 
 #[derive(Default, Deserialize, Serialize, PartialEq)]
-struct DocumentGroup {
-    project: Option<String>,
-    iteration: Option<String>,
+pub(crate) struct DocumentGroup {
+    pub(crate) project: Option<String>,
+    pub(crate) iteration: Option<String>,
 }
 
 impl DocumentGroup {
-    fn read(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Self> {
+    pub(crate) fn read(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Self> {
         Ok(Self {
             project: row.get(index)?,
             iteration: row.get(index + 1)?,
@@ -113,9 +114,9 @@ pub struct Draft {
     prototype_token: Option<String>,
 }
 
-struct Prototype {
-    entry: String,
-    files: HashMap<String, Vec<u8>>,
+pub(crate) struct Prototype {
+    pub(crate) entry: String,
+    pub(crate) files: HashMap<String, Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -128,14 +129,14 @@ pub struct PreviewLocation {
 }
 
 impl Preview {
-    fn show(&self, prototype: Prototype) -> Result<PreviewLocation> {
+    pub(crate) fn show(&self, prototype: Prototype) -> Result<PreviewLocation> {
         let entry = prototype.entry.clone();
         let token = Uuid::new_v4().to_string();
         *self.0.lock().map_err(error)? = Some((token.clone(), Arc::new(prototype)));
         Ok(PreviewLocation { token, entry })
     }
 
-    fn get(&self, token: &str) -> Result<Arc<Prototype>> {
+    pub(crate) fn get(&self, token: &str) -> Result<Arc<Prototype>> {
         self.0
             .lock()
             .map_err(error)?
@@ -490,7 +491,7 @@ fn image_name(name: &str) -> bool {
         && image_type(name).is_some()
 }
 
-fn document_name(name: &str) -> Result<&str> {
+pub(crate) fn document_name(name: &str) -> Result<&str> {
     let name = name.trim();
     if name.is_empty()
         || name.chars().count() > 240

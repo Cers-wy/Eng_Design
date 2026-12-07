@@ -7,7 +7,7 @@ export function closeFilter() {
   activeFilter?.();
 }
 
-export function openFilter(trigger, title, definitions, current, update, { saveLabel, afterSave } = {}) {
+export function openFilter(trigger, title, definitions, current, update, { saveLabel, afterSave, more = false } = {}) {
   const sameTrigger = trigger.getAttribute('aria-expanded') === 'true';
   closeFilter();
   if (sameTrigger) return;
@@ -15,12 +15,11 @@ export function openFilter(trigger, title, definitions, current, update, { saveL
   const panel = document.createElement('section');
   panel.id = 'filter-popover';
   panel.className = saveLabel ? 'filter-popover filter-config' : 'filter-popover';
+  panel.classList.toggle('filter-more', more);
   panel.popover = 'manual';
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-labelledby', 'filter-heading');
-  panel.innerHTML = `<form novalidate>
-    <h2 id="filter-heading">${esc(title)}</h2>
-    <div class="filter-fields">${definitions.map(({ key, label, choices, type, attrs, multiple, emptyLabel, checkboxes }) => {
+  const controls = definitions.map(({ key, label, choices, type, attrs, multiple, emptyLabel, checkboxes }) => {
       if (!choices) return field(label, key, current[key], type, attrs);
       if (checkboxes) return `<div class="filter-checkboxes" role="group" aria-label="${esc(label)}">
         ${choices.map(([value, name]) => checkbox(name, key, current[key]?.includes(value), {
@@ -29,11 +28,30 @@ export function openFilter(trigger, title, definitions, current, update, { saveL
       </div>`;
       return multiple ? select(label, key, current[key] || [], choices, attrs, emptyLabel) :
         select(label, key, current[key], [['', emptyLabel || '不限'], ...choices]);
-    }).join('')}</div>
+  });
+  const sections = new Map();
+  if (more) definitions.forEach((definition, index) => {
+    const label = definition.section || definition.label;
+    if (!sections.has(label)) sections.set(label, []);
+    sections.get(label).push(index);
+  });
+  const fieldsMarkup = more ? `<div class="filter-more-layout">
+    <div class="filter-sections" role="tablist" aria-label="筛选条件" aria-orientation="vertical">${[...sections.keys()].map((label, index) =>
+      `<button type="button" role="tab" id="filter-tab-${index}" aria-controls="filter-section-${index}"
+        data-filter-tab="${index}">${esc(label)}</button>`).join('')}</div>
+    <div class="filter-fields">${[...sections.values()].map((indices, index) => `<section role="tabpanel" id="filter-section-${index}"
+      aria-labelledby="filter-tab-${index}" hidden>${indices.map(i => controls[i]).join('')}</section>`).join('')}</div>
+    </div>` : `<div class="filter-fields">${controls.join('')}</div>`;
+  panel.innerHTML = `<form novalidate>
+    <h2 id="filter-heading">${esc(title)}</h2>
+    ${fieldsMarkup}
     <p class="field-error filter-error" role="alert" hidden></p>
-    <footer class="actions">
+    <footer class="actions">${more ? `
+      <button class="dialog-button" type="button" data-action="reset-filter">重置条件</button>
+      <button class="dialog-button" type="button" data-filter-cancel>取消</button>
+      <button class="dialog-button is-primary" type="submit">确定</button>` : `
       ${button('reset-filter', saveLabel ? '取消' : '清空筛选', saveLabel ? 'close' : 'reset', { plain: true })}
-      ${button('submit-modal', saveLabel || '应用筛选', saveLabel ? 'save' : 'confirm', { primary: true })}
+      ${button('submit-modal', saveLabel || '应用筛选', saveLabel ? 'save' : 'confirm', { primary: true })}`}
     </footer>
   </form>`;
   const form = panel.querySelector('form');
@@ -44,6 +62,42 @@ export function openFilter(trigger, title, definitions, current, update, { saveL
   let saving = false;
   const abort = new AbortController();
   const { signal } = abort;
+  const tabs = [...panel.querySelectorAll('[data-filter-tab]')];
+  const fieldPanels = [...fields.querySelectorAll('[role="tabpanel"]')];
+  const sectionIndices = [...sections.values()];
+  function selectSection(index, focus = false) {
+    tabs.forEach((tab, i) => {
+      tab.setAttribute('aria-selected', String(i === index));
+      tab.tabIndex = i === index ? 0 : -1;
+      fieldPanels[i].hidden = i !== index;
+    });
+    if (focus) tabs[index]?.focus({ preventScroll: true });
+  }
+  function markSections() {
+    const data = new FormData(form);
+    tabs.forEach((tab, index) => tab.toggleAttribute('data-filter-filled', sectionIndices[index].some(i =>
+      data.getAll(definitions[i].key).some(value => value.trim()))));
+  }
+  if (more) {
+    markSections();
+    selectSection(Math.max(0, tabs.findIndex(tab => tab.hasAttribute('data-filter-filled'))));
+    panel.querySelector('[data-filter-cancel]').addEventListener('click', () => close(true), { signal });
+    panel.addEventListener('click', event => {
+      const tab = event.target.closest('[data-filter-tab]');
+      if (tab) selectSection(Number(tab.dataset.filterTab));
+    }, { signal });
+    panel.addEventListener('keydown', event => {
+      const index = tabs.indexOf(event.target);
+      if (index < 0) return;
+      const next = { ArrowDown: (index + 1) % tabs.length, ArrowUp: (index - 1 + tabs.length) % tabs.length,
+        Home: 0, End: tabs.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      selectSection(next, true);
+    }, { signal });
+    fields.addEventListener('input', markSections, { signal });
+    fields.addEventListener('change', markSections, { signal });
+  }
   function close(restore = false) {
     if (signal.aborted) return;
     abort.abort();
@@ -106,12 +160,30 @@ export function openFilter(trigger, title, definitions, current, update, { saveL
     event.preventDefault();
     if (!saving) close(true);
   }, { signal });
-  reset.addEventListener('click', () => saveLabel ? close(true) : apply({}), { signal });
+  reset.addEventListener('click', () => {
+    if (!more) return saveLabel ? close(true) : apply({});
+    for (const control of form.elements) {
+      if (!control.name) continue;
+      if (control.multiple) control.selectedIndex = -1;
+      else if (control.type === 'checkbox') control.checked = false;
+      else control.value = '';
+      if (control.matches('.date-field input, .select-field select')) {
+        control.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      validateControl(control);
+    }
+    error.hidden = true;
+    markSections();
+  }, { signal });
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (saving) return;
     const invalid = [...form.elements].filter(control => control.matches('input, select')).map(validateControl).find(Boolean);
-    if (invalid) { invalid.control.focus(); return; }
+    if (invalid) {
+      if (more) selectSection(fieldPanels.indexOf(invalid.control.closest('[role="tabpanel"]')));
+      invalid.control.focus();
+      return;
+    }
     const formData = new FormData(form);
     const data = Object.fromEntries(definitions.flatMap(({ key, multiple }) => {
       const value = multiple ? formData.getAll(key) : formData.get(key)?.trim();
@@ -134,7 +206,8 @@ export function openFilter(trigger, title, definitions, current, update, { saveL
   place();
   window.addEventListener('scroll', place, { signal, capture: true, passive: true });
   window.addEventListener('resize', place, { signal });
-  panel.querySelector('.field :is(input:not([hidden]), [data-picker]), .filter-checkboxes input')?.focus({ preventScroll: true });
+  panel.querySelector(more ? '[role="tab"][aria-selected="true"]' :
+    '.field :is(input:not([hidden]), [data-picker]), .filter-checkboxes input')?.focus({ preventScroll: true });
 }
 
 export function matches(record, definitions, filter) {

@@ -7,6 +7,7 @@ import { createStore } from './core/store.js';
 import { closeFilter, matches, openFilter } from './core/forms.js';
 import { installPickers } from './core/pickers.js';
 import { paginate, paginationControls } from './core/pagination.js';
+import { workspaceSearch } from './core/workspace-search.js';
 import { button, checkbox, dialogButton, esc, field, icon, openModal, problemText, say, select, today, toDate } from './core/ui.js';
 import { ledger, invoiceFilters } from './invoices/ledger.js';
 import { about, getMode, settingsWorkspace } from './settings.js';
@@ -30,7 +31,8 @@ const defaultGanttGroup = { task: 'project', req: 'version' };
 const ganttChoices = type => [['', '不分组'], ['status', '按状态'], ['project', '按项目'],
   type === 'task' ? ['category', '按分类'] : ['version', '按迭代']];
 const savedFilters = { 'req-pool': 'reqPoolFilters', tasks: 'taskFilters', requirements: 'iterationPlanFilters', invoices: 'invoiceFilters' };
-const toolPages = [['documents', '文档', 'file'], ['basic', '基础设置', 'basic-settings'], ['tools', '拓展工具', 'tools'], ['settings', '设置', 'settings']];
+const toolPages = [['prototypes', '原型', 'folder-open'], ['documents', '文档', 'file'], ['basic', '基础设置', 'basic-settings'],
+  ['tools', '拓展工具', 'tools'], ['settings', '设置', 'settings']];
 const labelId = id => String(id).slice(0, 8);
 const taskBoardReuseMs = 20_000;
 const taskBoardReuseCardLimit = 160;
@@ -38,7 +40,8 @@ const innerScroller = '.board-view, .gantt-scroller, .invoice-table-scroll';
 
 export function bindAlmanac(ui) {
   const { state, els, modules, icons, colors, renderAll, renderDetailDrawer, renderOverviewVisibility, navigateTo, openMenu, hideTooltip } = ui;
-  const filters = new Map();
+  const keywords = new Map();
+  const pendingSearches = new Map();
   let filterSave = Promise.resolve();
   const pendingViews = new Map();
   let viewSave = Promise.resolve();
@@ -97,7 +100,10 @@ export function bindAlmanac(ui) {
   let renderedPage;
   const inspectorGroups = new Map();
   let defaultOrigin;
-  const dataScope = () => state.activeNav === 'tasks' && state.activeView === 'calendar' ? 'task-calendar' : state.activeNav;
+  const dataScope = () => {
+    if (state.activeNav === 'prototypes') return 'documents';
+    return state.activeNav === 'tasks' && state.activeView === 'calendar' ? 'task-calendar' : state.activeNav;
+  };
   const sidebarCounts = {};
   let attemptedScope;
   let pendingLoad;
@@ -134,6 +140,8 @@ export function bindAlmanac(ui) {
   }, dataScope);
   let documents;
   let documentsLoading;
+  let prototypes;
+  let prototypesLoading;
   let pendingIterationDocument;
   const documentLinks={findIteration:(project,version)=>iterations.find(project,version),openIteration:openVersionBoard};
   const iterations = iterationWorkspace(store, {
@@ -165,6 +173,14 @@ export function bindAlmanac(ui) {
   const themeIcons = { light: icon('sun', 'ico'), dark: icon('moon', 'ico') };
 
   const viewTools = document.getElementById('view-tools');
+  const headerSearch = workspaceSearch('workspace-keyword', '搜索名称');
+  const filterHome = els.btnFilter.parentElement;
+  const searchLabels = { tasks: '搜索任务主题', 'req-pool': '搜索需求主题', requirements: '搜索版本编号或目标',
+    invoices: '搜索发票名称', basic: '搜索资料名称' };
+  els.btnFilter.setAttribute('data-tauri-drag-region', 'false');
+  els.btnFilter.setAttribute('aria-haspopup', 'dialog');
+  els.btnFilter.setAttribute('aria-expanded', 'false');
+  els.btnFilter.dataset.tooltipPos = 'bottom';
   viewTools.insertAdjacentHTML('beforeend', action('almanac-gantt-options', '甘特图分组与日期', 'calendar') +
     `<div class="invoice-toolbar-actions" role="group" aria-label="发票批量操作" hidden>
       ${action('invoice-recognize', '识别选中发票', 'scan')}
@@ -192,6 +208,10 @@ export function bindAlmanac(ui) {
     nav.dataset.tooltip=modules[key].title;
   }
   modules.invoices.createLabel = '导入发票';
+  icons['project-groups'] = icon('project-groups', 'ico');
+  Object.assign(modules.prototypes, { createLabel: '上传原型',
+    views: [{ id: 'cards', label: '平铺卡片', icon: 'cards' },
+      { id: 'grouped', label: '项目分组', icon: 'project-groups' }, { id: 'list', label: '列表视图', icon: 'list' }] });
   Object.assign(colors, { 待识别: '#8d8d91', 识别中: '#6268d7', 已识别: '#48a66e', 失败: '#db5460',
     策划: '#8d8d91', 评审: '#2e9cab', 开发: '#d8ab14', 测试: '#36b5c4', 上线: '#6268d7', 完成: '#48a66e', 关闭: '#8d8d91' });
 
@@ -208,8 +228,9 @@ export function bindAlmanac(ui) {
       data-nav="${page}" aria-label="${label}" data-tooltip="${label}" data-tooltip-pos="right">
       ${icons[glyph]}<span class="nav-label">${label}</span></button>`;
   managementNav.innerHTML = `<summary aria-label="管理"><span class="nav-group-title">管理</span>${icons.chevDown}</summary>
-    <div class="nav-group-items">${toolPages.slice(1, -1).map(navItem).join('')}</div>`;
-  els.sidebarNav.querySelector('[data-nav="req-pool"]').parentElement.insertAdjacentHTML('beforeend',navItem(toolPages[0]));
+    <div class="nav-group-items">${toolPages.slice(2, -1).map(navItem).join('')}</div>`;
+  els.sidebarNav.querySelector('[data-nav="req-pool"]').parentElement
+    .insertAdjacentHTML('beforeend', toolPages.slice(0, 2).map(navItem).join(''));
   const navItems = document.createElement('div');
   navItems.className = 'sidebar-nav-items';
   navItems.append(...els.sidebarNav.children, managementNav);
@@ -308,10 +329,10 @@ export function bindAlmanac(ui) {
 
   function activeFilters(page, definitions = filterDefinitions(page)) {
     const preference = savedFilters[page];
-    if (!preference) return filters.get(page) || {};
+    if (!preference) return {};
     const saved = store.preferences[preference] || {};
     return Object.fromEntries(definitions.flatMap(({ key, choices, multiple }) => {
-      const value = saved[key];
+      const value = key === 'title' && keywords.has(page) ? keywords.get(page) : saved[key];
       if (!multiple) return typeof value === 'string' && value ? [[key, value]] : [];
       const available = new Set(choices.map(([id]) => id));
       const selected = (Array.isArray(value) ? value : [value]).filter(id => available.has(id));
@@ -364,6 +385,7 @@ export function bindAlmanac(ui) {
     const pageChanged = previousPage !== state.activeNav;
     if (defaultOrigin && !defaultOrigin.isConnected) defaultOrigin = undefined;
     if (pageChanged && previousPage === 'documents') documents?.unmountToolbar();
+    if (pageChanged && previousPage === 'prototypes') prototypes?.unmount();
     if (pageChanged && previousPage === 'requirements') work.clearBoardItems();
     if (previousLocation) {
       const canvas = els.mainCanvas;
@@ -424,6 +446,22 @@ export function bindAlmanac(ui) {
           ${error ? action('almanac-retry', '重新读取', 'reset') : ''}</div>`;
       } else {
         canvas.replaceChildren();
+      }
+      return true;
+    }
+    if (page === 'prototypes') {
+      canvas.classList.add('almanac-view');
+      if (prototypes) prototypes.mount(canvas, view, els.viewTabs);
+      else {
+        canvas.innerHTML = '<p class="slot-page" role="status">正在读取原型…</p>';
+        prototypesLoading ||= import('./prototypes.js').then(({ prototypesWorkspace }) => {
+          prototypes = prototypesWorkspace(store);
+          if (state.activeNav === 'prototypes') renderAll();
+        }).catch(problem => {
+          prototypesLoading = undefined;
+          if (state.activeNav === 'prototypes') canvas.innerHTML = `<p role="alert">${esc(problemText(problem))}</p>
+            ${action('prototype-retry', '重新读取原型', 'reset')}`;
+        });
       }
       return true;
     }
@@ -837,23 +875,14 @@ export function bindAlmanac(ui) {
   function afterRender() {
     const canvas = els.mainCanvas;
     const { activeNav: page, activeView: view } = state;
-    const hasFilter = page === 'basic' ? basic.hasFilter : Object.keys(activeFilters(page)).length > 0;
-    if (hasFilter) {
-      els.btnFilter.classList.add('has-filter');
-      els.btnFilter.dataset.tooltip = '已应用筛选，点击调整';
-    }
+    syncHeaderSearch(page);
     els.shell.classList.toggle('compact-workspace', narrowWorkspace.matches);
     syncSidebarControls();
-    els.btnFilter.hidden = ['home', 'tools', 'settings', 'documents'].includes(page);
     if (['tools', 'settings', 'documents'].includes(page)) els.btnCreate.hidden = true;
     if (page === 'basic') {
       const label = '新增' + basic.label;
       els.btnCreate.setAttribute('aria-label', label);
       els.btnCreate.dataset.tooltip = label + ' (C)';
-      els.btnFilter.setAttribute('aria-label', '筛选基础资料');
-      if (!hasFilter) els.btnFilter.dataset.tooltip = '筛选基础资料';
-    } else {
-      els.btnFilter.setAttribute('aria-label', '筛选');
     }
     for (const [page,count] of Object.entries(sidebarCounts)) document.getElementById('badge-'+page).textContent=count;
     const hasViewSettings = page === 'tasks';
@@ -974,34 +1003,107 @@ export function bindAlmanac(ui) {
     }
   }
 
-  function advanced(trigger, page) {
-    const definitions = filterDefinitions(page);
-    openFilter(trigger, '筛选条件', definitions, activeFilters(page, definitions), value => {
-      resetListPages(page);
-      if (page==='requirements') iterations.clearLocation();
-      const preference = savedFilters[page];
-      if (preference) {
-        const save = filterSave.then(async () => {
-          // Filters only change a preference; don't resend every work record.
-          await store.preference(preference, value, { refresh: false });
-          if (state.activeNav === page) renderAll();
-        });
-        filterSave = save.catch(() => {});
-        run(() => save);
-        return;
-      }
-      filters.set(page, value);
-      state.filterValue = '全部';
-      positions.delete(page + ':' + state.activeView);
-      renderAll();
-    });
+  function keywordFor(page) {
+    return page === 'basic' ? basic.keyword : keywords.get(page) ?? store.preferences[savedFilters[page]]?.title ?? '';
   }
+
+  function syncHeaderSearch(page) {
+    const label = searchLabels[page];
+    els.btnFilter.hidden = !label;
+    if (!label) {
+      if (els.btnFilter.parentElement !== filterHome) filterHome.prepend(els.btnFilter);
+      headerSearch.element.remove();
+      return;
+    }
+    const { element, input } = headerSearch;
+    if (!element.isConnected) {
+      els.viewTabs.before(element);
+      element.append(els.btnFilter);
+    }
+    if (element.dataset.module !== page || document.activeElement !== input) input.value = keywordFor(page);
+    element.dataset.module = page;
+    input.placeholder = label;
+    input.setAttribute('aria-label', label);
+    input.disabled = !ready;
+    els.btnFilter.disabled = !ready;
+    const hasMore = page === 'basic' ? basic.hasMoreFilters : Object.keys(activeFilters(page)).some(key => key !== 'title');
+    els.btnFilter.classList.toggle('has-filter', hasMore);
+    els.btnFilter.setAttribute('aria-label', '更多筛选');
+    els.btnFilter.dataset.tooltip = hasMore ? '更多筛选 · 已应用条件' : '更多筛选';
+  }
+
+  function saveFilters(page, change, redraw = false) {
+    const preference = savedFilters[page];
+    const save = filterSave.then(async () => {
+      const saved = store.preferences[preference] || {};
+      const next = change(saved);
+      if (next) await store.preference(preference, next, { refresh: false });
+      if (redraw && state.activeNav === page) renderAll();
+    });
+    filterSave = save.catch(() => {});
+    run(() => save);
+  }
+
+  function applySearch(page) {
+    const pending = pendingSearches.get(page);
+    if (!pending) return;
+    clearTimeout(pending);
+    pendingSearches.delete(page);
+    resetListPages(page);
+    if (page === 'requirements') iterations.clearLocation();
+    if (savedFilters[page]) {
+      saveFilters(page, saved => {
+        const title = keywordFor(page);
+        if (title === (saved.title || '')) return;
+        const next = { ...saved };
+        if (title) next.title = title;
+        else delete next.title;
+        return next;
+      });
+    }
+    if (state.activeNav === page) renderAll();
+  }
+
+  function updateKeyword() {
+    const page = state.activeNav;
+    if (!searchLabels[page] || !ready) return;
+    const value = headerSearch.input.value.trim();
+    if (page === 'basic') {
+      if (!basic.setKeyword(value)) return;
+    } else {
+      if (value === keywordFor(page)) return;
+      keywords.set(page, value);
+    }
+    clearTimeout(pendingSearches.get(page));
+    pendingSearches.set(page, setTimeout(() => applySearch(page), 220));
+  }
+
+  headerSearch.input.addEventListener('input', event => { if (!event.isComposing) updateKeyword(); });
+  headerSearch.input.addEventListener('compositionend', updateKeyword);
+  headerSearch.input.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    applySearch(state.activeNav);
+  });
 
   function showFilter(trigger) {
     if (!ready) return;
     const page = state.activeNav;
+    applySearch(page);
     if (page === 'basic') basic.action('basic-search', undefined, trigger);
-    else if (savedFilters[page]) advanced(trigger, page);
+    else if (savedFilters[page]) {
+      const sections = { dateMin: '开票日期', dateMax: '开票日期', minimum: '发票金额', maximum: '发票金额' };
+      const definitions = filterDefinitions(page).filter(definition => definition.key !== 'title')
+        .map(definition => ({ ...definition, section: sections[definition.key] }));
+      openFilter(trigger, '更多筛选', definitions, activeFilters(page, definitions), value => {
+        resetListPages(page);
+        if (page === 'requirements') iterations.clearLocation();
+        saveFilters(page, () => {
+          const title = keywordFor(page);
+          return title ? { ...value, title } : value;
+        }, true);
+      }, { more: true });
+    }
   }
 
   function ganttOptions(trigger) {
@@ -1063,6 +1165,7 @@ export function bindAlmanac(ui) {
   function handle(key, trigger) {
     defaultOrigin = trigger;
     if (key === 'document-retry') { renderAll(); return true; }
+    if (key === 'prototype-retry' && !prototypes) { renderAll(); return true; }
     if (key === 'almanac-retry') { load(true); return true; }
     if (key === 'toggle-temporary-theme') {
       const preferred = preferredTheme();
@@ -1097,6 +1200,10 @@ export function bindAlmanac(ui) {
       if (ready) basic.action('basic-add', undefined, trigger);
       return true;
     }
+    if (key === 'module-create' && state.activeNav === 'prototypes') {
+      if (prototypes) run(() => prototypes.upload(trigger));
+      return true;
+    }
     if (key === 'module-create' && !pages[state.activeNav] && state.activeNav !== 'invoices') {
       addMenu(trigger);
       return true;
@@ -1104,6 +1211,10 @@ export function bindAlmanac(ui) {
     const separator = key.indexOf(':');
     const command = separator < 0 ? key : key.slice(0, separator);
     const value = separator < 0 ? undefined : key.slice(separator + 1);
+    if (command.startsWith('prototype-') && prototypes) {
+      run(() => prototypes.action(command, value, trigger));
+      return true;
+    }
     if (command.startsWith('iteration-')) {
       if(ready) run(() => iterations.action(command, value, trigger, renderAll));
       return true;

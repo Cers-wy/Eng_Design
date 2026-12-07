@@ -52,7 +52,14 @@ export function basicSettings(store, redraw) {
 
   return {
     get label() { return current()[1]; },
-    get hasFilter() { return Boolean(Object.keys(activeFilter()).length); },
+    get keyword() { return activeFilter().title || ''; },
+    get hasMoreFilters() { return Boolean(activeFilter().code); },
+    setKeyword(value) {
+      if (value === this.keyword) return false;
+      filters.set(group, { ...activeFilter(), title: value });
+      pages.delete(group);
+      return true;
+    },
     render() {
       const [, label, glyph] = current();
       const filter = activeFilter();
@@ -72,7 +79,7 @@ export function basicSettings(store, redraw) {
         </nav>
         <section class="list-view basic-list" data-basic-group="${group}" aria-label="${label}资料列表">
           <div class="basic-list-columns" aria-hidden="true"><span></span><span>名称</span><span>编码</span></div>
-          ${rows || '<p class="muted section-note">' + (Object.keys(filter).length ? '没有符合筛选条件的记录' : '暂无' + label) + '</p>'}
+          ${rows || '<p class="muted section-note">' + (Object.values(filter).some(Boolean) ? '没有符合筛选条件的记录' : '暂无' + label) + '</p>'}
           ${paginationControls(page, 'basic-page:' + group, label + '分页')}
         </section>
       </div>`;
@@ -85,11 +92,11 @@ export function basicSettings(store, redraw) {
       }
       if (key === 'basic-search') {
         const kind = group;
-        openFilter(origin, '筛选基础资料', conditions, activeFilter(), next => {
-          filters.set(kind, next);
+        openFilter(origin, '更多筛选', conditions.filter(condition => condition.key !== 'title'), activeFilter(), next => {
+          filters.set(kind, { ...next, title: filters.get(kind)?.title || '' });
           pages.delete(kind);
           redraw();
-        });
+        }, { more: true });
       }
       if (key === 'basic-page') {
         const [kind, delta] = value.split(':');

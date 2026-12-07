@@ -258,10 +258,9 @@ kbd {
   color: var(--text-bright);
 }
 
-.icon-btn[aria-pressed="true"],
-.icon-btn.is-active {
-  background: var(--bg-control);
-  color: var(--text-bright);
+.icon-btn:is([aria-pressed="true"], .is-active, .has-filter):not(:disabled) {
+  background: transparent;
+  color: var(--module-tone, var(--accent-indigo-bright));
 }
 
 .icon-btn.is-starred {
@@ -312,14 +311,8 @@ kbd {
 }
 
 .view-tab-icon[aria-pressed="true"] {
-  background: var(--bg-active);
-  color: var(--text-bright);
-}
-
-.icon-btn.has-filter {
-  color: var(--accent-gold);
-  background: var(--accent-gold-soft);
-  border: 1px solid var(--border-edge);
+  background: transparent;
+  color: var(--module-tone, var(--accent-indigo-bright));
 }
 
 /* 全局悬浮文字提示 (永不被 overflow 裁剪) */
@@ -2267,6 +2260,11 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
   background: var(--bg-hover);
   color: var(--text-bright);
 }
+/* Quiet toolbar toggles use the same icon-only active treatment, including on hover. */
+#app .location-bar button.icon-btn.quiet-action:is([aria-pressed="true"], .is-active):not(:disabled) {
+  background: transparent;
+  color: var(--module-tone, var(--accent-indigo-bright));
+}
 #app :is(button, summary).quiet-action:focus-visible, #modal button.quiet-action:focus-visible {
   outline: 2px solid var(--accent-indigo-bright);
   outline-offset: -2px;
@@ -2323,10 +2321,6 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
   --nav-item-shadow: inset 0 0 0 1px color-mix(in srgb, var(--module-vivid) 55%, var(--border-edge));
 }
 #app :is(.sidebar-nav, .sidebar-settings) .nav-item[aria-current="page"] > .ico { color: var(--module-tone); }
-#app .location-bar .view-tab-icon[aria-pressed="true"] {
-  background-color: color-mix(in srgb, var(--module-vivid) 28%, var(--bg-elevated));
-  color: var(--module-tone);
-}
 #app .kpi-card {
   background-color: var(--bg-elevated);
   background-image: linear-gradient(145deg,

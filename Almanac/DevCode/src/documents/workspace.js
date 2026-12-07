@@ -1,4 +1,3 @@
-import { convertFileSrc } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { history, historyKeymap, defaultKeymap } from '@codemirror/commands';
 import { EditorState } from '@codemirror/state';
@@ -6,7 +5,8 @@ import { EditorView, keymap } from '@codemirror/view';
 import { call, chooseFiles, fileName } from '../core/api.js';
 import { button, dialogButton, esc, field, icon, openModal, problemText, select } from '../core/ui.js';
 import { blockMarkdown, clipboardMarkdown, embeddedImage, imageDestination, imageFolder, imageReferences, imageType, markdownBlocks, markdownFragment, markdownWithImage, recoverPastedMarkdown, renderMarkdown, renderTypedInline, typedBlockMarkdown } from './markdown.js';
-import { iterationDocumentId, iterationPreference } from '../work/iteration-model.js';
+import { iterationDocumentId } from '../work/iteration-model.js';
+import { groupFields, prototypeUrl } from '../prototype-utils.js';
 import './workspace.css';
 
 const control = (action, label, glyph, text = false) => button('doc-' + action, label, glyph, {
@@ -78,7 +78,7 @@ export function documentsWorkspace(store, links = {}) {
   titleTools.hidden = true;
   titleTools.innerHTML = `
     ${control('mode', '切换到 Markdown 源码', 'doc-gg-code-slash')}
-    ${control('save', '保存文档', 'save')}
+    ${control('save', '保存文档', 'doc-save')}
     ${control('group', '文档归属', 'doc-gg-git-fork')}
     ${control('prototype', '关联原型', 'doc-gg-link')}
     ${control('iteration', '定位所属迭代', 'doc-gg-arrow-top-right')}`;
@@ -154,6 +154,7 @@ export function documentsWorkspace(store, links = {}) {
     openContext(row, { x: rect.left + 12, y: rect.bottom + 4 });
   });
   const action = key => titleTools.querySelector(`[data-action="doc-${key}"]`) || find(`[data-action="doc-${key}"]`);
+  const saveButton = action('save');
   const notice = find('.document-notice');
   const prototypePane = find('.document-prototype');
   let entries = [];
@@ -166,6 +167,8 @@ export function documentsWorkspace(store, links = {}) {
   let listLoad;
   let busy = false;
   let autoSaveTimer;
+  let saving;
+  let navigationRequest = 0;
   let useSource = false;
   let visualScroll = 0;
   const libraryActions = titleContext.querySelector('.document-library-actions');
@@ -250,6 +253,16 @@ export function documentsWorkspace(store, links = {}) {
       draft.name !== draft.saved.name || !sameGroup(draft.group, draft.saved.group) || draft.prototypeToken !== null));
   }
 
+  function paintSaveState({ schedule = true } = {}) {
+    const changed = dirty();
+    const stateText = changed ? '未保存' : '已保存';
+    if (fileState.textContent !== stateText) fileState.textContent = stateText;
+    fileState.toggleAttribute('data-dirty', changed);
+    const disabled = busy || !changed;
+    if (saveButton.disabled !== disabled) saveButton.disabled = disabled;
+    if (schedule && !busy) scheduleAutoSave(changed);
+  }
+
   function paintControls() {
     const current = Boolean(draft);
     find('.document-start').hidden = current;
@@ -266,10 +279,6 @@ export function documentsWorkspace(store, links = {}) {
       mode.innerHTML = icon(useSource ? 'doc-gg-eye' : 'doc-gg-code-slash');
     }
     action('prototype').setAttribute('aria-pressed', String(prototypeOpen));
-    const changed = dirty();
-    const stateText = changed ? '未保存' : '已保存';
-    if (fileState.textContent !== stateText) fileState.textContent = stateText;
-    fileState.toggleAttribute('data-dirty', changed);
     const fileTitle = draft?.name ?? '';
     if (name.textContent !== fileTitle) name.textContent = fileTitle;
     name.title = fileTitle;
@@ -280,14 +289,13 @@ export function documentsWorkspace(store, links = {}) {
       : '文档归属 · 未分组';
     find('.document-main').inert = busy;
     for (const scope of [root, titleContext, titleTools]) for (const control of scope.querySelectorAll('button')) control.disabled = busy;
-    action('save').disabled ||= !dirty();
+    paintSaveState();
     action('capture').disabled ||= !frameReady;
     action('unlink').hidden = !draft?.prototype;
     prototypePane.hidden = !current || !prototypeOpen;
     source.hidden = !useSource;
     scroller.hidden = useSource;
     if (useSource && !source.hidden) editor?.requestMeasure();
-    if (changed && !busy) scheduleAutoSave();
   }
 
   function projectName(id) {
@@ -336,69 +344,20 @@ export function documentsWorkspace(store, links = {}) {
 
   function editGroup(origin) {
     const record = draft;
-    const current = record.group;
-    const projects = store.all('project').filter(project => project.fields.enabled !== false || project.id === current.project);
-    const options = projects.map(project => [project.id, project.fields.title]);
-    if (current.project && !options.some(([id]) => id === current.project)) {
-      options.unshift([current.project, projectName(current.project)]);
-    }
-    options.sort(([, left], [, right]) => nameOrder.compare(left, right));
-
-    function iterationChoices(project) {
-      if (!project) return [['', '未分配迭代']];
-      const requirementNames = store.all('requirement').filter(item => item.fields.project === project)
-        .map(item => item.fields.version);
-      const documentNames = entries.filter(item => item.group?.project === project).map(item => item.group.iteration);
-      const prefNames = (Array.isArray(store.preferences[iterationPreference]) ? store.preferences[iterationPreference] : [])
-        .filter(x => x.project === project).map(x => x.version);
-      const names = [...new Set([...requirementNames, ...documentNames, ...prefNames].filter(Boolean))].sort(nameOrder.compare);
-      if (current.project === project && current.iteration && !names.includes(current.iteration)) {
-        names.unshift(current.iteration);
-      }
-      return [['', '未分配迭代'], ...names.map(name => [name, name])];
-    }
-
-    const projectField = select('项目', 'document-project', current.project || '', [['', '未分组'], ...options]);
-    const iterationField = select('迭代', 'document-iteration', current.project ? (current.iteration || '') : '',
-      iterationChoices(current.project || ''), current.project ? '' : 'disabled');
-    const modal = openModal('文档归属', projectField + iterationField +
-      '<p class="muted">归属修改后将自动保存。</p>', {
+    const group = groupFields(store, entries, record.group);
+    openModal('文档归属', group.html, {
       origin, compact: true, closeLabel: '取消',
       actions: dialogButton('submit-modal', '确认', { primary: true }),
-      onChange(event, form) {
-        if (event.target.name !== 'document-project') return;
-        updateIterations(form, '');
-      },
-      onSubmit(form, close) {
-        const project = form.elements['document-project'].value || null;
-        const iteration = project ? form.elements['document-iteration'].value.trim() || null : null;
-        record.group = { project, iteration };
+      onChange: group.onChange,
+      async onSubmit(form, close) {
+        record.group = group.read(form);
         expand(record.group);
         paintList();
         paintControls();
         close();
+        await allowChange();
       },
     });
-
-    function updateIterations(form, nextValue) {
-      const project = form.elements['document-project'].value;
-      const iterSelect = form.elements['document-iteration'];
-      const choices = iterationChoices(project);
-      const selectedValue = project && choices.some(([id]) => id === nextValue) ? nextValue : '';
-      iterSelect.disabled = !project;
-      iterSelect.innerHTML = choices.map(([id, label]) =>
-        `<option value="${esc(id)}"${id === selectedValue ? ' selected' : ''}>${esc(label)}</option>`).join('');
-      iterSelect.value = selectedValue;
-      const trigger = iterSelect.closest('.select-field')?.querySelector('.select-trigger');
-      if (trigger) {
-        const caption = choices.find(([id]) => id === selectedValue)?.[1] || '未分配迭代';
-        trigger.disabled = !project;
-        trigger.querySelector('span').textContent = caption;
-        trigger.setAttribute('aria-label', `迭代，${caption}`);
-      }
-    }
-
-    updateIterations(modal.form, current.project ? (current.iteration || '') : '');
   }
 
   function loadList() {
@@ -444,9 +403,10 @@ export function documentsWorkspace(store, links = {}) {
   }
 
   function replaceText(text, nextPosition) {
+    const changed = draft.markdown !== text;
     draft.markdown = text;
     position = nextPosition;
-    paintControls();
+    if (changed) paintSaveState();
   }
 
   function suspendSource(restore = false) {
@@ -670,37 +630,65 @@ export function documentsWorkspace(store, links = {}) {
     if (key === 'table-remove') paintVisual();
   }
 
-  function scheduleAutoSave() {
+  function scheduleAutoSave(changed) {
     clearTimeout(autoSaveTimer);
-    if (!draft || !dirty() || !draft.name.trim()) return;
+    autoSaveTimer = undefined;
+    if (saving || !changed || !draft.name.trim()) return;
     autoSaveTimer = setTimeout(() => {
       autoSaveTimer = undefined;
-      if (draft && dirty() && !busy) {
-        void run(() => save({ silent: true })).catch(() => {});
+      if (dirty() && !busy) {
+        void save().catch(() => {});
       }
     }, 800);
   }
 
-  async function save({ silent = false } = {}) {
+  function save() {
     clearTimeout(autoSaveTimer);
     autoSaveTimer = undefined;
+    if (saving) return saving;
+    saving = persistDraft().then(() => {
+      saving = undefined;
+      paintSaveState();
+    }, error => {
+      saving = undefined;
+      paintSaveState({ schedule: false });
+      status(`保存失败，草稿已保留。${problemText(error)}`, true);
+      throw error;
+    });
+    return saving;
+  }
+
+  async function persistDraft() {
     if (!dirty()) return;
     const record = draft;
-    const title = record.name.trim();
+    const { markdown, group, prototype, prototypeToken, saved } = record;
+    const nameAtSave = record.name;
+    const title = nameAtSave.trim();
     if (!title) throw new Error('请输入文档文件名');
-    const images = await Promise.all([...record.pending].map(async ([name, data]) => ({
+    const pending = [...record.pending];
+    const images = await Promise.all(pending.map(async ([name, data]) => ({
       name, data: (await dataUrl(data, imageType(name))).split(',')[1],
     })));
-    await call('save_document', { draft: { id: record.id, name: title, markdown: record.markdown,
-      images, group: record.group, original: record.saved ?? null, prototypeToken: record.prototypeToken } });
-    record.name = title;
-    record.saved = { name: title, markdown: record.markdown, prototype: record.prototype, group: record.group };
-    record.prototypeToken = null;
-    for (const key of record.pending.keys()) record.images.add(key);
-    record.pending.clear();
-    entries = [{ id: record.id, name: title, group: record.group }, ...entries.filter(item => item.id !== record.id)];
-    paintList();
-    status(silent ? '' : '文档已保存');
+    await call('save_document', { draft: { id: record.id, name: title, markdown,
+      images, group, original: saved ?? null, prototypeToken } });
+    if (record.name === nameAtSave && nameAtSave !== title) {
+      record.name = title;
+      name.textContent = name.title = title;
+    }
+    record.saved = { name: title, markdown, prototype, group };
+    if (record.prototypeToken === prototypeToken) record.prototypeToken = null;
+    for (const [key, data] of pending) {
+      record.images.add(key);
+      if (record.pending.get(key) === data) record.pending.delete(key);
+    }
+    const previous = entries.find(item => item.id === record.id);
+    if (!previous || previous.name !== title || !sameGroup(previous.group ?? emptyGroup, group)) {
+      entries = [{ id: record.id, name: title, group }, ...entries.filter(item => item.id !== record.id)];
+      const focused = list.contains(document.activeElement) ? document.activeElement.dataset.documentId : undefined;
+      paintList();
+      if (focused) list.querySelector(`[data-document-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    }
+    if (notice.hasAttribute('data-error')) status();
   }
 
   function clearDraft() {
@@ -722,9 +710,9 @@ export function documentsWorkspace(store, links = {}) {
     if (busy) return false;
     clearTimeout(autoSaveTimer);
     autoSaveTimer = undefined;
-    if (!dirty()) return true;
     try {
-      await run(() => save({ silent: true }));
+      if (saving) await saving;
+      while (dirty()) await save();
       return true;
     } catch {
       return false;
@@ -744,20 +732,22 @@ export function documentsWorkspace(store, links = {}) {
     openModal('重命名文档', field('文档文件名', 'rename', entry.name, 'text', 'required maxlength="240" autofocus'), {
       origin, compact: true, closeLabel: '取消',
       actions: dialogButton('submit-modal', '确认', { primary: true }),
-      async onSubmit(form, close) {
-        const value = form.elements.rename.value.trim();
-        const persisted = entries.find(item => item.id === id);
-        const title = persisted ? await call('rename_document', { id, name: value }) : value;
-        if (persisted) persisted.name = title;
-        if (draft?.id === id) {
-          draft.name = title;
-          if (draft.saved) draft.saved.name = title;
-          paintControls();
-        }
-        paintList();
-        close(false);
-        focusDocument(id);
-        status('文档已重命名');
+      onSubmit(form, close) {
+        return run(async () => {
+          const value = form.elements.rename.value.trim();
+          if (draft?.id === id && saving) await saving.catch(() => {});
+          const persisted = entries.find(item => item.id === id);
+          const title = persisted ? await call('rename_document', { id, name: value }) : value;
+          if (persisted) persisted.name = title;
+          if (draft?.id === id) {
+            draft.name = title;
+            if (draft.saved) draft.saved.name = title;
+          }
+          paintList();
+          close(false);
+          focusDocument(id);
+          status('文档已重命名');
+        });
       },
     });
   }
@@ -768,16 +758,18 @@ export function documentsWorkspace(store, links = {}) {
     openModal('删除文档', `<p id="modal-confirmation-message">确定删除「${esc(entry.name)}」？${note}</p>`, {
       origin, compact: true, closeLabel: '取消', confirmation: true,
       actions: dialogButton('confirm-document-delete', '确认', { danger: true }),
-      async onAction(key, _form, close) {
+      onAction(key, _form, close) {
         if (key !== 'confirm-document-delete') return;
-        if (entries.some(item => item.id === id)) await call('delete_document', { id });
-        entries = entries.filter(item => item.id !== id);
-        if (draft?.id === id) clearDraft();
-        paintList();
-        paintControls();
-        close(false);
-        focusDocument(id);
-        status('文档已删除');
+        return run(async () => {
+          if (draft?.id === id && saving) await saving.catch(() => {});
+          if (entries.some(item => item.id === id)) await call('delete_document', { id });
+          entries = entries.filter(item => item.id !== id);
+          if (draft?.id === id) clearDraft();
+          paintList();
+          close(false);
+          focusDocument(id);
+          status('文档已删除');
+        });
       },
     });
   }
@@ -881,7 +873,7 @@ export function documentsWorkspace(store, links = {}) {
   function showPrototype(location) {
     frameReady = false;
     frameToken = location.token;
-    frame.src = convertFileSrc(location.token, 'almanac-preview') + '/' + location.entry.split('/').map(encodeURIComponent).join('/');
+    frame.src = prototypeUrl(location);
     find('[data-prototype-name]').textContent = location.entry;
     prototypeOpen = true;
   }
@@ -896,10 +888,39 @@ export function documentsWorkspace(store, links = {}) {
     draft.prototype = location.entry;
   }
 
-  async function openPrototype() {
-    if (!draft.prototype) return bindPrototype();
+  async function choosePrototype(origin) {
+    const record = draft;
+    if (!await allowChange() || record !== draft || !root.isConnected) return;
+    const items = await call('list_prototypes');
+    if (record !== draft || !root.isConnected) return;
+    if (!items.length) return run(bindPrototype);
+    const options = items.map(item => [item.id, item.name]);
+    openModal('关联原型', select('原型', 'prototype', '', [['', '请选择'], ...options], 'required'), {
+      origin, compact: true, closeLabel: '取消',
+      actions: dialogButton('choose-local-prototype', '从本地选择') + dialogButton('submit-modal', '关联', { primary: true }),
+      async onAction(key, _form, close) {
+        if (key !== 'choose-local-prototype') return;
+        await run(bindPrototype);
+        close();
+      },
+      async onSubmit(form, close) {
+        await run(async () => {
+          if (prototypeLoad) await prototypeLoad.catch(() => {});
+          const location = await call('preview_saved_prototype', { id: form.elements.prototype.value });
+          showPrototype(location);
+          record.prototypeToken = location.token;
+          record.prototype = location.entry;
+        });
+        close();
+      },
+    });
+  }
+
+  async function openPrototype(origin) {
+    if (!draft.prototype) return choosePrototype(origin);
     if (frame.hasAttribute('src')) prototypeOpen = !prototypeOpen;
     else await loadPrototype(draft);
+    paintControls();
   }
 
   async function capture() {
@@ -1013,13 +1034,13 @@ export function documentsWorkspace(store, links = {}) {
       return;
     }
     if (key === 'hide') { prototypeOpen = false; paintControls(); return; }
-    if (key === 'save') return run(save);
+    if (key === 'save') return allowChange();
     if (key === 'capture') return run(capture).then(focus => {
       focus?.();
       if (useSource) status('已插入原型截图');
     });
-    if (key === 'bind') return run(bindPrototype);
-    if (key === 'prototype') return run(openPrototype);
+    if (key === 'bind') return choosePrototype(origin);
+    if (key === 'prototype') return openPrototype(origin);
     if (key === 'unlink') {
       draft.prototype = null;
       draft.prototypeToken = '';
@@ -1038,8 +1059,19 @@ export function documentsWorkspace(store, links = {}) {
     else collapsedGroups.add(group.dataset.groupKey);
   }, true);
   function handleDocumentClick(event) {
+    const link = event.target.closest('a[href]');
+    if (link) {
+      event.preventDefault();
+      if ((event.ctrlKey || event.metaKey) && event.button === 0 && visual.contains(link)) {
+        const href = link.getAttribute('href')?.trim();
+        if (href && /^(?:https?:|mailto:)/i.test(href)) {
+          event.stopPropagation();
+          report(call('open_external_url', { url: href }));
+        }
+      }
+      return;
+    }
     const target = event.target.closest('button');
-    if (event.target.closest('a')) event.preventDefault();
     if (!target || busy) return;
     const key = target.dataset.action;
     if (!key?.startsWith('doc-') && !target.dataset.documentId) return;
@@ -1055,7 +1087,7 @@ export function documentsWorkspace(store, links = {}) {
     event.stopPropagation();
     report(Promise.resolve().then(() => keyed(target.dataset.action.slice(4), target)));
   });
-  const richMarkdown = 'h1,h2,h3,h4,h5,h6,ul,ol,table,blockquote,pre,strong,em,s,del,code,a,img';
+  const richMarkdown = 'h1,h2,h3,h4,h5,h6,ul,ol,table,blockquote,pre,hr,strong,em,s,del,code,a,img';
   function clearInlineBoundary() {
     if (!inlineBoundary) return;
     if (inlineBoundary.data.startsWith('\u200b')) inlineBoundary.deleteData(0, 1);
@@ -1121,11 +1153,81 @@ export function documentsWorkspace(store, links = {}) {
     const between = event.target.closest('[data-between]');
     if (between && !between.contains(event.relatedTarget) && !between.textContent.trim()) between.remove();
   });
+  const textBlock = 'p,h1,h2,h3,h4,h5,h6';
+
+  function backspaceBlock(event, container, selection) {
+    const before = document.createRange();
+    before.selectNodeContents(container);
+    before.setEnd(selection.anchorNode, selection.anchorOffset);
+    if (before.toString().replaceAll('\u200b', '') || before.cloneContents().querySelector('img, hr, table')) return;
+    let previous = container.previousElementSibling;
+    if (previous?.matches('.document-table-actions')) previous = previous.previousElementSibling;
+    if (!previous?.isContentEditable || !previous.hasAttribute('data-block')) return;
+
+    const index = Number(container.dataset.block);
+    const block = blocks[index];
+    const previousBlock = blocks[Number(previous.dataset.block)];
+    const inlineBody = element => {
+      const child = element.firstElementChild;
+      if (child?.matches(textBlock) && element.childElementCount === 1 &&
+          [...element.childNodes].every(node => node === child || !node.textContent.trim())) return child;
+      if (!element.querySelector(`div,pre,ul,ol,table,blockquote,hr,${textBlock}`)) return element;
+      return null;
+    };
+    const currentContent = inlineBody(container);
+    const previousContent = inlineBody(previous);
+    const empty = !container.textContent.replaceAll('\u200b', '').trim() &&
+      !container.querySelector('pre,ul,ol,table,blockquote,hr,img');
+    event.preventDefault();
+    clearInlineBoundary();
+    if (!block || (!empty && (!currentContent || !previousContent))) {
+      const end = [...previous.querySelectorAll('td, th, li, code, p, h1, h2, h3, h4, h5, h6')].at(-1)
+        || previous;
+      previous.focus({ preventScroll: true });
+      selection.collapse(end, end.childNodes.length);
+      rememberVisual();
+      return;
+    }
+
+    const text = draft.markdown;
+    localUndo = { text, position };
+    const body = previousContent || previous;
+    const last = body.lastChild;
+    const offset = body.childNodes.length;
+    if (!empty) body.append(...currentContent.childNodes);
+    const original = text.slice(previousBlock.from, previousBlock.to);
+    const markdown = empty ? original : blockMarkdown(previous, original);
+    const delta = previousBlock.from + markdown.length - block.to;
+    previousBlock.to = block.to + delta;
+    blocks.splice(index, 1);
+    for (let i = index; i < blocks.length; i++) {
+      blocks[i].from += delta;
+      blocks[i].to += delta;
+    }
+    for (let sibling = container.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+      if (sibling.hasAttribute('data-block')) sibling.dataset.block = Number(sibling.dataset.block) - 1;
+    }
+    container.remove();
+    replaceText(text.slice(0, previousBlock.from) + markdown + text.slice(block.to), previousBlock.to);
+    // Keep untouched blocks and decoded images mounted during a local merge.
+    previous.focus({ preventScroll: true });
+    if (last?.nodeType === Node.TEXT_NODE) selection.collapse(last, last.length);
+    else selection.collapse(body, offset);
+    rememberVisual();
+  }
+
   visual.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 ||
+    if (!['Enter', 'Backspace'].includes(event.key) || event.isComposing || event.keyCode === 229 ||
         event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
     const container = event.target.closest('.document-block, .document-append');
     if (!container) return;
+    const selection = window.getSelection();
+    if (event.key === 'Backspace') {
+      if (selection?.isCollapsed && selection.anchorNode && container.contains(selection.anchorNode)) {
+        backspaceBlock(event, container, selection);
+      }
+      return;
+    }
     if (!container.querySelector(richMarkdown) &&
         /^ {0,3}(?:\|[^\n]*|`{3,}[^\n]*|~{3,}[^\n]*)/.test(container.innerText)) {
       event.preventDefault();
@@ -1133,10 +1235,9 @@ export function documentsWorkspace(store, links = {}) {
       return;
     }
     const content = container.firstElementChild;
-    const selection = window.getSelection();
     if (!container.dataset.block || !selection?.isCollapsed || !selection.rangeCount ||
         !selection.anchorNode || !container.contains(selection.anchorNode) ||
-        (content && !content.matches('p,h1,h2,h3,h4,h5,h6'))) return;
+        (content && !content.matches(textBlock))) return;
     const after = document.createRange();
     after.selectNodeContents(container);
     after.setStart(selection.anchorNode, selection.anchorOffset);
@@ -1250,7 +1351,7 @@ export function documentsWorkspace(store, links = {}) {
   function documentSaveShortcut(event) {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && draft) {
       event.preventDefault();
-      report(run(save));
+      report(allowChange());
     }
   }
   titleContext.addEventListener('keydown', documentSaveShortcut);
@@ -1328,13 +1429,16 @@ export function documentsWorkspace(store, links = {}) {
       releasePrototype();
       suspendSource(Boolean(draft));
       if (!dirty()) {
+        blocks = [];
+        visualCaret = tableCell = undefined;
         visual.replaceChildren();
         list.replaceChildren();
       }
     },
     guard(proceed) {
-      if (!dirty() && !busy) { proceed(); return; }
-      report(allowChange().then(leave => { if (leave) proceed(); }));
+      const request = ++navigationRequest;
+      if (!dirty() && !saving && !busy) { proceed(); return; }
+      report(allowChange().then(leave => { if (leave && request === navigationRequest) proceed(); }));
     },
     invalidate() {
       if (dirty() || busy) return;
@@ -1351,9 +1455,8 @@ export function documentsWorkspace(store, links = {}) {
     installCloseGuard() {
       const appWindow = getCurrentWindow();
       return appWindow.onCloseRequested(async event => {
-        if (!root.isConnected || (!dirty() && !busy)) return;
-        event.preventDefault();
-        if (await allowChange()) await appWindow.close();
+        if (!root.isConnected || (!dirty() && !saving && !busy)) return;
+        if (!await allowChange()) event.preventDefault();
       });
     },
   };

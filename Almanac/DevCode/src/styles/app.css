@@ -180,7 +180,10 @@ body.native-mac .window:not(:has(.side.collapsed)) #chrome-navigation { min-widt
 }
 .icon-btn { background: transparent; }
 :is(.btn-icon, .icon-btn):not(:disabled):hover { background: var(--brand-50); color: var(--brand-d); }
-:is(.btn-icon, .icon-btn)[aria-pressed="true"] { background: var(--brand-100); color: var(--brand-d); }
+:is(.btn-icon, .icon-btn):is([aria-pressed="true"], .is-active, .has-filter):not(:disabled) {
+  background: transparent;
+  color: var(--module-tone, var(--brand-d));
+}
 .btn-icon.primary { background: var(--brand); color: var(--chrome-ink, white); }
 .btn-icon.danger { background: var(--red-50); color: var(--red); }
 .btn-icon.primary:not(:disabled):hover { background: var(--brand); color: var(--chrome-ink, white); filter: brightness(1.1); }
@@ -361,7 +364,7 @@ textarea { resize: vertical; }
 .dash-row time { color: var(--ink-3); font-size: var(--font-size-caption); white-space: nowrap; }
 .dash-row .link-button { flex: 1; }
 .dash-row > .muted { max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.settings-layout { display: grid; grid-template-columns: 202px minmax(0, 920px); gap: 28px; }
+.settings-layout { display: grid; grid-template-columns: 202px minmax(0, 1fr); gap: 28px; }
 .side.collapsed + .content .settings-layout { padding-inline-start: 12px; }
 .settings-nav { display: grid; align-content: start; gap: 4px; }
 .settings-nav h2 { color: var(--ink-3); font-size: var(--font-size-small); margin: 3px 9px 8px; }
@@ -381,7 +384,7 @@ textarea { resize: vertical; }
 .basic-name > .tag { flex: none; }
 .settings-content[data-settings-group="all"] { container: settings-index / inline-size; }
 .settings-index {
-  max-width: 720px;
+  width: 100%;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
@@ -400,7 +403,7 @@ textarea { resize: vertical; }
   text-align: left;
 }
 .settings-card:hover { background: var(--surface); border-color: var(--workspace-edge); }
-.settings-card:focus-visible { outline: 2px solid var(--accent-indigo-bright, var(--brand)); outline-offset: -2px; }
+.settings-card:focus-visible { outline: none; background: var(--surface); border-color: var(--workspace-edge); }
 .settings-card-icon {
   display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px;
   color: var(--ink-3); background: var(--field-surface);
@@ -466,8 +469,9 @@ textarea { resize: vertical; }
 .settings-content .theme-switch > .icon-btn:hover { color: var(--ink); }
 .settings-content .theme-switch > .icon-btn[aria-pressed="true"] { color: var(--accent-gold, var(--brand-d)); }
 .settings-content .theme-switch > .icon-btn:focus-visible {
-  outline: 2px solid var(--accent-indigo-bright, var(--brand));
-  outline-offset: -2px;
+  outline: none;
+  background: var(--bg-hover);
+  color: var(--ink);
 }
 .setting-line > div:last-child { flex: none; }
 .setting-line:has(select) .field { min-width: 120px; }

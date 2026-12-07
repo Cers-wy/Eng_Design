@@ -10,6 +10,7 @@ mod git_sync;
 #[cfg(not(target_os = "windows"))]
 mod menu;
 mod prototype_capture;
+mod prototypes;
 mod store;
 
 use serde_json::Value;
@@ -295,6 +296,38 @@ fn open_local_folder(folder: &Path) -> Result<()> {
     Ok(())
 }
 
+fn validate_external_url(raw: &str) -> Result<String> {
+    let parsed = reqwest::Url::parse(raw.trim()).map_err(|_| "链接地址格式无效")?;
+    if !matches!(parsed.scheme(), "http" | "https" | "mailto") {
+        return Err("仅支持打开 http、https 或 mailto 链接".into());
+    }
+    Ok(parsed.into())
+}
+
+#[tauri::command]
+async fn open_external_url(url: String) -> Result<()> {
+    let target = validate_external_url(&url)?;
+    launch_external(&target)
+}
+
+fn launch_external(target: &str) -> Result<()> {
+    let mut command = if cfg!(target_os = "macos") {
+        let mut cmd = std::process::Command::new("open");
+        cmd.arg(target);
+        cmd
+    } else if cfg!(target_os = "windows") {
+        let mut cmd = std::process::Command::new("rundll32");
+        cmd.args(["url.dll,FileProtocolHandler", target]);
+        cmd
+    } else {
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(target);
+        cmd
+    };
+    command.spawn().map_err(|_| "无法调用默认浏览器打开链接")?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn open_data_directory(app: tauri::AppHandle) -> Result<()> {
     access(app, |store| {
@@ -420,6 +453,13 @@ fn main() {
         documents::release_document_prototype,
         documents::save_document,
         prototype_capture::capture_prototype,
+        prototypes::list_prototypes,
+        prototypes::save_prototype,
+        prototypes::update_prototype,
+        prototypes::delete_prototype,
+        prototypes::open_saved_prototype,
+        prototypes::preview_saved_prototype,
+        prototypes::prototype_thumbnail,
         save_record,
         move_schedule,
         remove_records,
@@ -435,6 +475,7 @@ fn main() {
         fetch_json,
         export_file,
         open_data_directory,
+        open_external_url,
         configure_git,
         git_sync,
         system_print

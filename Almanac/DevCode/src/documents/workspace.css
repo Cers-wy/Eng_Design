@@ -172,24 +172,49 @@
   margin-inline: auto;
   padding: 24px clamp(16px, 4vw, 48px) 56px;
 }
-.document-markdown :is(h1,h2,h3,h4,h5,h6) { color: var(--text-bright); line-height: 1.3; margin: 1.15em 0 .55em; }
+.document-markdown :is(h1,h2,h3,h4,h5,h6) { color: var(--text-bright); font-weight: 650; line-height: 1.3; margin: 1.15em 0 .55em; }
 .document-markdown h1 { font-size: 28px; margin-block: 1em .65em; }
 .document-markdown h2 { font-size: 22px; margin-block: 1.35em .55em; }
 .document-markdown h3 { font-size: 17px; }
+.document-markdown h4 { font-size: 15px; }
+.document-markdown :is(h5, h6) { font-size: 14px; color: var(--text-muted); }
+.document-markdown :is(strong, b) { font-weight: 700; color: var(--text-bright); }
+.document-markdown :is(em, i) { font-style: italic; }
+.document-markdown :is(s, del) { text-decoration: line-through; color: var(--text-muted); }
 .document-markdown :is(p, ul, ol, blockquote, pre) { margin: .65em 0; }
-.document-markdown a { text-decoration: underline; text-underline-offset: .18em; }
+.document-markdown ul { list-style: disc; padding-inline-start: 1.6em; }
+.document-markdown ul ul { list-style: circle; }
+.document-markdown ul ul ul { list-style: square; }
+.document-markdown ol { list-style: decimal; padding-inline-start: 1.6em; }
+.document-markdown li { margin: .25em 0; }
+.document-markdown li > p { margin: 0; }
+.document-markdown ul.task-list { list-style: none; padding-inline-start: .2em; }
+.document-markdown li.task-list-item > .task-list-checkbox,
+.document-markdown li.task-list-item > p > .task-list-checkbox {
+  vertical-align: middle;
+  width: 14px;
+  height: 14px;
+  margin: 0 8px 0 0;
+  accent-color: var(--accent-indigo);
+  transform: translateY(-1px);
+}
+.document-markdown a { color: var(--accent-indigo-bright, var(--brand-d)); text-decoration: underline; text-underline-offset: .18em; cursor: pointer; }
 .document-markdown :is(pre, blockquote, :not(pre) > code) {
   background: var(--bg-elevated);
   border-radius: var(--radius-sm);
 }
-.document-markdown :is(pre, blockquote) { padding: 8px 12px; }
+.document-markdown :is(pre, blockquote) { padding: 10px 14px; }
 .document-markdown blockquote {
   border-inline-start: 3px solid var(--border-strong);
   color: var(--text-muted);
 }
-.document-markdown :not(pre) > code { padding: .12em .32em; }
-.document-markdown pre { tab-size: 2; line-height: 1.55; }
-.document-markdown pre { overflow: auto; }
+.document-markdown :not(pre) > code {
+  padding: .14em .38em;
+  font-size: .92em;
+  color: var(--accent-indigo-bright, var(--brand-d));
+}
+.document-markdown pre { tab-size: 2; line-height: 1.55; overflow: auto; }
+.document-markdown pre > code { background: transparent; padding: 0; color: var(--text-primary); font-size: 13px; }
 .document-markdown code, .document-source .cm-content { font-family: ui-monospace, Menlo, Consolas, monospace; }
 .document-markdown img { display: block; max-width: 100%; height: auto; }
 .document-markdown hr { border: 0; border-top: 1px solid var(--separator-edge); margin: 18px 0; }

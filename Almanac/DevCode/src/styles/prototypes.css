@@ -1,0 +1,33 @@
+.prototypes-workspace { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.prototype-results { flex: 1; min-height: 0; overflow: auto; padding: 12px 20px 20px; }
+.prototype-folder + .prototype-folder { margin-top: 20px; }
+.prototype-folder h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 14px; }
+.prototype-folder h2 svg, .prototype-caption svg { width: 16px; height: 16px; flex: none; }
+.prototype-records { display: grid; gap: 8px; }
+.prototype-records[data-view-mode="cards"] { grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); }
+.prototype-card {
+  display: flex; min-width: 0; align-items: flex-end; border-radius: var(--radius-md);
+  background: var(--bg-elevated); border: 1px solid var(--separator-edge); overflow: clip;
+}
+.prototype-open { display: grid; flex: 1; min-width: 0; padding: 0; text-align: left; align-self: stretch; }
+.prototype-open:is(:hover, :focus-visible) { background: var(--row-hover); }
+.prototype-cover {
+  position: relative; aspect-ratio: 16 / 9; width: 100%; display: grid; place-items: center;
+  background: var(--bg-control); color: var(--text-quiet);
+}
+.prototype-cover svg { width: 28px; height: 28px; }
+.prototype-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.prototype-records[data-view-mode="cards"] .prototype-card { display: grid; }
+.prototype-records[data-view-mode="cards"] .prototype-open { grid-area: 1 / 1; }
+.prototype-records[data-view-mode="cards"] .prototype-caption { padding-inline-end: 72px; }
+.prototype-records[data-view-mode="cards"] .prototype-actions { grid-area: 1 / 1; justify-self: end; align-self: end; }
+.prototype-caption { display: grid; gap: 4px; padding: 10px 12px; min-width: 0; }
+.prototype-caption strong { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.prototype-caption time { color: var(--text-muted); font-size: var(--font-size-small); }
+.prototype-records[data-view-mode="list"] .prototype-caption {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px;
+}
+.prototype-actions { display: flex; gap: 2px; padding: 6px; }
+.prototype-empty { color: var(--text-muted); padding: 16px 0; }
+.prototype-pagination:not(:empty) { border-top: 1px solid var(--separator-edge); }
+.prototype-upload-preview { display: block; width: 100%; height: 188px; flex: none; border: 0; background: white; }

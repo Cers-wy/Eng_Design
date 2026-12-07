@@ -34,3 +34,37 @@ test('recovers the previous pasted-document format without changing intentional 
   assert.equal(recovered, '# 评审稿\n\n| 字段 | 内容 |\n| :--- | :--- |\n| **负责人** | 一行<br>二行 |');
   assert.equal(recoverPastedMarkdown('\\# 按字面显示标题\n\n只说明如何转义。'), undefined);
 });
+
+test('renders CJK bold, italic, strikethrough, task lists, and horizontal rules cleanly', () => {
+  const cases = [
+    ['**关键词**', '<strong>关键词</strong>'],
+    ['这是**关键词**测试', '这是<strong>关键词</strong>测试'],
+    ['这是**“关键词”**测试', '这是<strong>“关键词”</strong>测试'],
+    ['这是**（关键词）**测试', '这是<strong>（关键词）</strong>测试'],
+    ['这是**关键词：**测试', '这是<strong>关键词：</strong>测试'],
+    ['**关键词：**说明文字', '<strong>关键词：</strong>说明文字'],
+    ['这是**100%**测试', '这是<strong>100%</strong>测试'],
+    ['前缀**「重要」**后缀', '前缀<strong>「重要」</strong>后缀'],
+    ['前缀**【重要】**后缀', '前缀<strong>【重要】</strong>后缀'],
+    ['这是*斜体*测试', '这是<em>斜体</em>测试'],
+    ['这是***粗斜体***测试', '这是<em><strong>粗斜体</strong></em>测试'],
+    ['这是~~删除线~~测试', '这是<s>删除线</s>测试'],
+    ['这是~~（删除线）~~测试', '这是<s>（删除线）</s>测试'],
+    ['`**代码内不加粗**`', '<code>**代码内不加粗**</code>'],
+    ['\\*\\*转义不加粗\\*\\*', '**转义不加粗**'],
+  ];
+  for (const [source, expected] of cases) {
+    const [block] = markdownBlocks(source);
+    assert.ok(block.html.includes(expected), `expected ${source} -> ${expected}, got ${block.html}`);
+  }
+
+  const [tasks] = markdownBlocks('- [ ] 待办一\n- [x] 已完成二');
+  assert.match(tasks.html, /<ul class="task-list">/);
+  assert.match(tasks.html, /class="task-list-checkbox" type="checkbox" disabled/);
+  assert.match(tasks.html, /class="task-list-checkbox" type="checkbox" checked disabled/);
+
+  for (const rule of ['---', '***', '___']) {
+    assert.equal(typedBlockMarkdown(rule), rule);
+    assert.match(markdownBlocks(rule)[0].html, /^<hr\s*\/?>/);
+  }
+});
