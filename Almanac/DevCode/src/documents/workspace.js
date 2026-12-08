@@ -5,6 +5,7 @@ import { EditorView, keymap } from '@codemirror/view';
 import { call, chooseFiles, fileName } from '../core/api.js';
 import { button, dialogButton, esc, field, icon, openModal, problemText, select } from '../core/ui.js';
 import { blockMarkdown, clipboardMarkdown, embeddedImage, imageDestination, imageFolder, imageReferences, imageType, markdownBlocks, markdownFragment, markdownWithImage, recoverPastedMarkdown, renderMarkdown, renderTypedInline, typedBlockMarkdown } from './markdown.js';
+import { cleanupMermaid, hydrateMermaid } from './mermaid-render.js';
 import { iterationDocumentId } from '../work/iteration-model.js';
 import { groupFields, prototypeUrl } from '../prototype-utils.js';
 import './workspace.css';
@@ -27,6 +28,17 @@ function dataUrl(data, mime) {
   });
 }
 
+const INSERT_SNIPPETS = {
+  table: '| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |',
+  ol: '1. 列表项 1\n2. 列表项 2',
+  ul: '- 列表项 1\n- 列表项 2',
+  code: '```text\n代码内容\n```',
+  callout: '> [!NOTE]\n> 提示内容',
+  math: '$$\nE = mc^2\n$$',
+  task: '- [ ] 待办事项 1\n- [ ] 待办事项 2',
+  quote: '> 引用内容',
+};
+
 export function documentsWorkspace(store, links = {}) {
   const root = document.createElement('section');
   root.className = 'document-workspace';
@@ -38,6 +50,7 @@ export function documentsWorkspace(store, links = {}) {
       <button type="button" role="menuitem" data-document-command="delete" tabindex="-1">${icon('trash')}删除</button>
     </div>
   </aside>
+  <button type="button" class="document-library-toggle" data-action="doc-toggle-library" aria-controls="document-library" aria-expanded="true" aria-label="收起文档列表" data-tooltip="收起文档列表">${icon('chevron-left')}</button>
   <section class="document-detail" aria-label="文档内容">
     <div class="document-start" hidden><p>还没有打开文档</p>
       ${control('new', '新建文档', 'plus', true)}
@@ -57,6 +70,16 @@ export function documentsWorkspace(store, links = {}) {
         <iframe title="本地 HTML 原型" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
       </section>
     </div>
+    <div class="document-context-menu document-insert-menu" popover="manual" role="menu" aria-label="快捷插入">
+      <button type="button" role="menuitem" data-insert-block="table" tabindex="-1">表格</button>
+      <button type="button" role="menuitem" data-insert-block="ol" tabindex="-1">有序列表</button>
+      <button type="button" role="menuitem" data-insert-block="ul" tabindex="-1">无序列表</button>
+      <button type="button" role="menuitem" data-insert-block="code" tabindex="-1">代码块</button>
+      <button type="button" role="menuitem" data-insert-block="callout" tabindex="-1">警示框</button>
+      <button type="button" role="menuitem" data-insert-block="math" tabindex="-1">公式块</button>
+      <button type="button" role="menuitem" data-insert-block="task" tabindex="-1">任务列表</button>
+      <button type="button" role="menuitem" data-insert-block="quote" tabindex="-1">引用</button>
+    </div>
     <p class="document-notice" role="status" hidden></p>
   </section>`;
   const titleContext = document.createElement('div');
@@ -66,6 +89,7 @@ export function documentsWorkspace(store, links = {}) {
       ${control('new', '新建文档', 'add')}${control('import', '导入 Markdown', 'folder-open')}
     </div>
     <div class="document-identity" hidden>
+      ${control('exit', '退出当前文档', 'doc-gg-close')}
       <span class="document-filename" data-document-name></span>
       <span class="document-state" role="status"></span>
     </div>`;
@@ -78,7 +102,6 @@ export function documentsWorkspace(store, links = {}) {
   titleTools.hidden = true;
   titleTools.innerHTML = `
     ${control('mode', '切换到 Markdown 源码', 'doc-gg-code-slash')}
-    ${control('save', '保存文档', 'doc-save')}
     ${control('group', '文档归属', 'doc-gg-git-fork')}
     ${control('prototype', '关联原型', 'doc-gg-link')}
     ${control('iteration', '定位所属迭代', 'doc-gg-arrow-top-right')}`;
@@ -89,9 +112,110 @@ export function documentsWorkspace(store, links = {}) {
   const frame = find('iframe');
   const name = identity.querySelector('[data-document-name]');
   const list = find('.document-list');
-  const contextMenu = find('.document-context-menu');
+  const contextMenu = find('.document-context-menu:not(.document-insert-menu)');
   const contextItems = [...contextMenu.querySelectorAll('button')];
+  const insertMenu = find('.document-insert-menu');
+  const insertItems = [...insertMenu.querySelectorAll('button')];
+  const libraryToggle = find('.document-library-toggle');
   let context;
+  let insertContext;
+  let libraryCollapsed = false;
+  let mermaidGeneration = 0;
+
+  function closeInsertMenu(restoreFocus = false) {
+    if (!insertContext) return;
+    const { controller, origin } = insertContext;
+    insertContext = undefined;
+    controller.abort();
+    insertMenu.hidePopover();
+    if (restoreFocus && origin?.isConnected) origin.focus({ preventScroll: true });
+  }
+
+  function openInsertMenu(point, origin, insertOffset) {
+    if (!draft || useSource || busy) return;
+    closeContext();
+    closeInsertMenu();
+    const controller = new AbortController();
+    const { signal } = controller;
+    insertContext = { controller, origin, insertOffset };
+    insertMenu.showPopover();
+    const { width, height } = insertMenu.getBoundingClientRect();
+    insertMenu.style.left = Math.max(8, Math.min(point.x, document.documentElement.clientWidth - width - 8)) + 'px';
+    insertMenu.style.top = Math.max(8, Math.min(point.y, document.documentElement.clientHeight - height - 8)) + 'px';
+    insertItems[0]?.focus({ preventScroll: true });
+    document.addEventListener('pointerdown', event => {
+      if (!insertMenu.contains(event.target)) closeInsertMenu();
+    }, { signal, capture: true });
+    window.addEventListener('resize', () => closeInsertMenu(true), { signal, passive: true });
+    window.addEventListener('blur', () => closeInsertMenu(), { signal });
+    scroller.addEventListener('scroll', () => closeInsertMenu(), { signal, passive: true });
+    insertMenu.addEventListener('keydown', event => {
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); }
+        closeInsertMenu(true);
+        return;
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const index = insertItems.indexOf(document.activeElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? insertItems.length - 1 :
+        (index + (event.key === 'ArrowDown' ? 1 : -1) + insertItems.length) % insertItems.length;
+      insertItems[next]?.focus({ preventScroll: true });
+    }, { signal });
+  }
+
+  function insertBlockSnippet(kind, offset) {
+    const snippet = INSERT_SNIPPETS[kind];
+    if (!snippet || !draft) return;
+    const previous = { text: draft.markdown, position };
+    const at = Math.max(0, Math.min(offset ?? position ?? draft.markdown.length, draft.markdown.length));
+    const before = draft.markdown.slice(0, at);
+    const after = draft.markdown.slice(at);
+    const leading = !before ? '' : before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+    const trailing = !after ? '' : after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n';
+    const insertedStart = before.length + leading.length;
+    const insertedEnd = insertedStart + snippet.length;
+    replaceText(before + leading + snippet + trailing + after, insertedEnd);
+    localUndo = previous;
+    visualCaret = undefined;
+    paintVisual();
+    const targetIndex = blocks.findIndex(item => item.from <= insertedStart && item.to >= insertedStart);
+    const target = visual.querySelector(`[data-block="${targetIndex}"]`) || visual.querySelector('.document-append');
+    if (target) {
+      target.focus({ preventScroll: true });
+      const selection = window.getSelection();
+      const caretNode = target.querySelector('td, th, li, code, p') || target;
+      selection?.collapse(caretNode, caretNode.childNodes.length);
+      target.scrollIntoView({ block: 'nearest' });
+      rememberVisual();
+    }
+  }
+
+  insertMenu.addEventListener('click', event => {
+    const item = event.target.closest('[data-insert-block]');
+    if (!item || !insertContext || busy) return;
+    event.stopPropagation();
+    const { insertOffset } = insertContext;
+    closeInsertMenu();
+    insertBlockSnippet(item.dataset.insertBlock, insertOffset);
+  });
+
+  scroller.addEventListener('contextmenu', event => {
+    if (!draft || useSource || busy) return;
+    if (event.target.closest('.document-table-actions')) return;
+    event.preventDefault();
+    const container = event.target.closest('.document-block, .document-append');
+    let insertOffset = draft.markdown.length;
+    if (container?.hasAttribute('data-block')) {
+      const block = blocks[Number(container.dataset.block)];
+      if (block) insertOffset = block.to;
+    } else if (container?.hasAttribute('data-between')) {
+      insertOffset = precedingBlock(container)?.to ?? draft.markdown.length;
+    } else if (position !== undefined) {
+      insertOffset = position;
+    }
+    openInsertMenu({ x: event.clientX, y: event.clientY }, container || visual.querySelector('.document-append'), insertOffset);
+  });
 
   function closeContext(restoreFocus = false) {
     if (!context) return;
@@ -153,8 +277,7 @@ export function documentsWorkspace(store, links = {}) {
     const rect = row.getBoundingClientRect();
     openContext(row, { x: rect.left + 12, y: rect.bottom + 4 });
   });
-  const action = key => titleTools.querySelector(`[data-action="doc-${key}"]`) || find(`[data-action="doc-${key}"]`);
-  const saveButton = action('save');
+  const action = key => titleTools.querySelector(`[data-action="doc-${key}"]`) || titleContext.querySelector(`[data-action="doc-${key}"]`) || find(`[data-action="doc-${key}"]`);
   const notice = find('.document-notice');
   const prototypePane = find('.document-prototype');
   let entries = [];
@@ -176,6 +299,11 @@ export function documentsWorkspace(store, links = {}) {
   const library = find('.document-library');
   function alignTitleToDetail() {
     if (!titleContext.isConnected || !root.isConnected) return;
+    if (libraryCollapsed) {
+      titleContext.style.setProperty('--document-library-offset', '0px');
+      titleContext.setAttribute('data-docked-alignment', '');
+      return;
+    }
     const gap = parseFloat(getComputedStyle(titleContext).columnGap) || 0;
     const actionsWidth = libraryActions.getBoundingClientRect().width;
     const contextLeft = titleContext.getBoundingClientRect().left;
@@ -239,7 +367,10 @@ export function documentsWorkspace(store, links = {}) {
     imageGeneration++;
     urls.clear();
     // Keep the editable nodes and their undo history. Drop the decoded assets.
-    for (const image of visual.querySelectorAll('img[data-original-src]')) image.removeAttribute('src');
+    for (const image of visual.querySelectorAll('img[data-original-src]')) {
+      image.src = '';
+      image.removeAttribute('src');
+    }
   }
 
   function status(message = '', failure = false) {
@@ -258,8 +389,6 @@ export function documentsWorkspace(store, links = {}) {
     const stateText = changed ? '未保存' : '已保存';
     if (fileState.textContent !== stateText) fileState.textContent = stateText;
     fileState.toggleAttribute('data-dirty', changed);
-    const disabled = busy || !changed;
-    if (saveButton.disabled !== disabled) saveButton.disabled = disabled;
     if (schedule && !busy) scheduleAutoSave(changed);
   }
 
@@ -270,6 +399,15 @@ export function documentsWorkspace(store, links = {}) {
     titleTools.hidden = !current;
     find('.document-panes').hidden = !current;
     root.toggleAttribute('data-prototype-open', current && prototypeOpen);
+    root.toggleAttribute('data-library-collapsed', libraryCollapsed);
+    library.inert = libraryCollapsed;
+    const toggleLabel = libraryCollapsed ? '展开文档列表' : '收起文档列表';
+    libraryToggle.setAttribute('aria-expanded', String(!libraryCollapsed));
+    if (libraryToggle.getAttribute('aria-label') !== toggleLabel) {
+      libraryToggle.setAttribute('aria-label', toggleLabel);
+      libraryToggle.dataset.tooltip = toggleLabel;
+      libraryToggle.innerHTML = icon(libraryCollapsed ? 'chevron-right' : 'chevron-left');
+    }
     const mode = action('mode');
     const modeLabel = useSource ? '返回正文编辑' : '切换到 Markdown 源码';
     mode.setAttribute('aria-pressed', String(useSource));
@@ -306,10 +444,10 @@ export function documentsWorkspace(store, links = {}) {
 
   const projectKey = project => JSON.stringify([project]);
   const iterationKey = (project, iteration) => JSON.stringify([project, iteration]);
-  const row = entry => `<button type="button" class="document-row" aria-haspopup="menu" data-document-id="${esc(entry.id)}"
-    ${entry.id === draft?.id ? 'aria-current="true"' : ''} title="${esc(entry.name)}">${esc(entry.name)}</button>`;
-  const section = (key, label, count, contents) => `<details class="document-group" data-group-key="${esc(key)}"
-    ${collapsedGroups.has(key) ? '' : 'open'}><summary title="${esc(label)}"><span>${esc(label)}</span>
+  const row = (entry, depth = 1) => `<button type="button" class="document-row" data-depth="${depth}" aria-haspopup="menu" data-document-id="${esc(entry.id)}"
+    ${entry.id === draft?.id ? 'aria-current="true"' : ''} title="${esc(entry.name)}"><span class="document-row-label">${esc(entry.name)}</span></button>`;
+  const section = (key, label, count, contents, depth = 0) => `<details class="document-group" data-depth="${depth}" data-group-key="${esc(key)}"
+    ${collapsedGroups.has(key) ? '' : 'open'}><summary title="${esc(label)}"><span class="document-group-label">${esc(label)}</span>
     <span class="document-group-count">${count}</span></summary><div class="document-group-items">${contents}</div></details>`;
 
   function expand(group) {
@@ -335,10 +473,10 @@ export function documentsWorkspace(store, links = {}) {
     };
     list.innerHTML = [...projects].sort((a, b) => byName(a, b, projectName)).map(([project, iterations]) => {
       const contents = [...iterations].sort((a, b) => byName(a, b)).map(([iteration, items]) =>
-        project ? section(iterationKey(project, iteration), iteration || '未分配迭代', items.length, items.map(row).join(''))
-          : items.map(row).join('')).join('');
+        project ? section(iterationKey(project, iteration), iteration || '未分配迭代', items.length, items.map(item => row(item, 2)).join(''), 1)
+          : items.map(item => row(item, 1)).join('')).join('');
       const count = [...iterations.values()].reduce((total, items) => total + items.length, 0);
-      return section(projectKey(project), projectName(project), count, contents);
+      return section(projectKey(project), projectName(project), count, contents, 0);
     }).join('');
   }
 
@@ -377,9 +515,18 @@ export function documentsWorkspace(store, links = {}) {
     return request;
   }
 
+  function renderMermaid() {
+    const generation = ++mermaidGeneration;
+    const record = draft;
+    if (!record || useSource || !visual.querySelector('.document-mermaid')) return;
+    void hydrateMermaid(visual, () => generation === mermaidGeneration && record === draft && !useSource && root.isConnected);
+  }
+
   function paintVisual() {
     const scroll = scroller.scrollTop;
     clearInlineBoundary();
+    mermaidGeneration++;
+    cleanupMermaid(visual);
     blocks = markdownBlocks(draft.markdown);
     visual.replaceChildren();
     blocks.forEach((block, ix) => {
@@ -397,6 +544,7 @@ export function documentsWorkspace(store, links = {}) {
     if (!blocks.length) append.dataset.placeholder = '开始编写文档';
     visual.append(append);
     hydrateImages(visual);
+    renderMermaid();
     scroller.scrollTop = scroll;
     tableCell = undefined;
     find('.document-table-actions')?.remove();
@@ -694,6 +842,9 @@ export function documentsWorkspace(store, links = {}) {
   function clearDraft() {
     clearTimeout(autoSaveTimer);
     autoSaveTimer = undefined;
+    closeInsertMenu();
+    mermaidGeneration++;
+    cleanupMermaid(visual);
     suspendSource();
     clearInlineBoundary();
     releaseImages();
@@ -704,6 +855,15 @@ export function documentsWorkspace(store, links = {}) {
     blocks = [];
     visual.replaceChildren();
     find('.document-table-actions')?.remove();
+  }
+
+  async function exitDocument() {
+    if (!draft || busy) return;
+    if (!await allowChange()) return;
+    clearDraft();
+    paintList();
+    paintControls();
+    status();
   }
 
   async function allowChange() {
@@ -991,6 +1151,14 @@ export function documentsWorkspace(store, links = {}) {
   function keyed(key, origin) {
     if (key === 'new') return create();
     if (key === 'import') return importDocument();
+    if (key === 'exit') return exitDocument();
+    if (key === 'toggle-library') {
+      closeContext();
+      libraryCollapsed = !libraryCollapsed;
+      paintControls();
+      requestAnimationFrame(alignTitleToDetail);
+      return;
+    }
     if (key === 'group') return editGroup(origin);
     if (key === 'iteration') {
       const group=draft?.group;
@@ -999,6 +1167,7 @@ export function documentsWorkspace(store, links = {}) {
       return;
     }
     if (key === 'mode') {
+      closeInsertMenu();
       useSource = !useSource;
       visualCaret = undefined;
       if (useSource) {
@@ -1006,6 +1175,8 @@ export function documentsWorkspace(store, links = {}) {
         // Source mode already rebuilds the visual editor from Markdown on exit.
         // The hidden editable duplicate, including images, need not survive.
         clearInlineBoundary();
+        mermaidGeneration++;
+        cleanupMermaid(visual);
         visual.replaceChildren();
         blocks = [];
         tableCell = undefined;
@@ -1106,7 +1277,12 @@ export function documentsWorkspace(store, links = {}) {
         const last = fragment.lastElementChild;
         const caret = last?.querySelector('td:last-child, th:last-child, li:last-child, code, p:last-child') ?? last;
         container.replaceChildren(fragment);
-        if (caret) selection.collapse(caret, caret.childNodes.length);
+        if (container.querySelector('.document-mermaid')) {
+          container.contentEditable = 'false';
+          renderMermaid();
+        } else if (caret) {
+          selection.collapse(caret, caret.childNodes.length);
+        }
         replaceBlock(container, false, typed);
         localUndo = previous;
         return true;
@@ -1143,6 +1319,14 @@ export function documentsWorkspace(store, links = {}) {
     tableTools(window.getSelection()?.anchorNode?.parentElement?.closest('td,th') || null);
   }
 
+  visual.addEventListener('dblclick', event => {
+    const mermaidHost = event.target.closest('.document-mermaid');
+    if (!mermaidHost || !draft || useSource || busy) return;
+    const blockEl = mermaidHost.closest('[data-block]');
+    const block = blockEl ? blocks[Number(blockEl.dataset.block)] : undefined;
+    if (block) position = block.from;
+    keyed('mode');
+  });
   visual.addEventListener('compositionend', syncVisual);
   visual.addEventListener('input', syncVisual);
   visual.addEventListener('pointerdown', clearInlineBoundary);
@@ -1349,16 +1533,19 @@ export function documentsWorkspace(store, links = {}) {
     rememberVisual();
   });
   function documentSaveShortcut(event) {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && draft) {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && draft && root.isConnected) {
       event.preventDefault();
       report(allowChange());
     }
   }
-  titleContext.addEventListener('keydown', documentSaveShortcut);
-  titleTools.addEventListener('keydown', documentSaveShortcut);
+  let mountAbort;
+  const themeObserver = new MutationObserver(() => {
+    if (root.isConnected && draft && !useSource && visual.querySelector('.document-mermaid')) {
+      renderMermaid();
+    }
+  });
   root.addEventListener('keydown', event => {
     if (!(event.metaKey || event.ctrlKey)) return;
-    documentSaveShortcut(event);
     if (event.key.toLowerCase() === 'z' && !useSource && localUndo && !event.shiftKey) {
       event.preventDefault();
       const previous = localUndo;
@@ -1396,9 +1583,13 @@ export function documentsWorkspace(store, links = {}) {
       const returning = root.parentNode !== canvas;
       if (returning) {
         canvas.replaceChildren(root);
+        mountAbort?.abort();
+        mountAbort = new AbortController();
+        document.addEventListener('keydown', documentSaveShortcut, { signal: mountAbort.signal });
+        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
         if (draft && !useSource) {
           if (!visual.childNodes.length) paintVisual();
-          else hydrateImages(visual);
+          else { hydrateImages(visual); renderMermaid(); }
         }
         if (draft?.prototype && prototypeOpen && !frameToken) report(loadPrototype(draft));
       }
@@ -1420,11 +1611,17 @@ export function documentsWorkspace(store, links = {}) {
       clearTimeout(autoSaveTimer);
       autoSaveTimer = undefined;
       listLoad = undefined;
+      mountAbort?.abort();
+      mountAbort = undefined;
+      themeObserver.disconnect();
       closeContext();
+      closeInsertMenu();
       titleResize.disconnect();
       titleContext.remove();
       titleTools.remove();
       clearInlineBoundary();
+      mermaidGeneration++;
+      cleanupMermaid(visual);
       releaseImages();
       releasePrototype();
       suspendSource(Boolean(draft));

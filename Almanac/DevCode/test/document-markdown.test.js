@@ -68,3 +68,25 @@ test('renders CJK bold, italic, strikethrough, task lists, and horizontal rules 
     assert.match(markdownBlocks(rule)[0].html, /^<hr\s*\/?>/);
   }
 });
+
+test('parses 3.0.3 mermaid blocks, GFM alert callouts, and display math blocks', () => {
+  const mermaidSrc = '```mermaid\nflowchart LR\n  A --> B\n```';
+  const [mermaidBlock] = markdownBlocks(mermaidSrc);
+  assert.equal(mermaidBlock.mermaid, true);
+  assert.equal(mermaidBlock.editable, false);
+  assert.match(mermaidBlock.html, /class="document-mermaid"/);
+  assert.match(mermaidBlock.html, /class="language-mermaid"/);
+  assert.equal(typedBlockMarkdown(mermaidSrc), mermaidSrc);
+
+  const alertSrc = '> [!NOTE]\n> 重要提示';
+  const [alertBlock] = markdownBlocks(alertSrc);
+  assert.equal(alertBlock.editable, true);
+  assert.match(alertBlock.html, /class="markdown-alert markdown-alert-note"/);
+
+  const mathSrc = '$$\nE = mc^2\n$$';
+  const [mathBlock] = markdownBlocks(mathSrc);
+  assert.equal(mathBlock.editable, true);
+  assert.match(mathBlock.html, /class="markdown-math"/);
+  assert.match(mathBlock.html, /E = mc\^2/);
+  assert.equal(typedBlockMarkdown(mathSrc), mathSrc);
+});

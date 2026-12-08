@@ -27,11 +27,15 @@ async function formatImage(file) {
   try {
     if (image.width > 4096 || image.height > 4096) throw new Error('请选择宽和高均不超过 4096 像素的图片。');
     const canvas = makeCanvas();
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const scale = SIDE / Math.max(image.width, image.height);
-    const width = image.width * scale, height = image.height * scale;
-    ctx.drawImage(image, (SIDE - width) / 2, (SIDE - height) / 2, width, height);
-    return { bytes: ctx.getImageData(0, 0, SIDE, SIDE).data, preview: canvas.toDataURL('image/png') };
+    try {
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const scale = SIDE / Math.max(image.width, image.height);
+      const width = image.width * scale, height = image.height * scale;
+      ctx.drawImage(image, (SIDE - width) / 2, (SIDE - height) / 2, width, height);
+      return { bytes: ctx.getImageData(0, 0, SIDE, SIDE).data, preview: canvas.toDataURL('image/png') };
+    } finally {
+      canvas.width = canvas.height = 0;
+    }
   } finally { image.close(); }
 }
 
@@ -109,9 +113,13 @@ export function appearanceIcon() {
       const data = new Uint8ClampedArray(await call('load_app_icon'));
       if (data.length === SIDE * SIDE * 4) {
         const canvas = makeCanvas();
-        canvas.getContext('2d').putImageData(new ImageData(data, SIDE, SIDE), 0, 0);
-        shown = canvas.toDataURL('image/png');
-        custom = true;
+        try {
+          canvas.getContext('2d').putImageData(new ImageData(data, SIDE, SIDE), 0, 0);
+          shown = canvas.toDataURL('image/png');
+          custom = true;
+        } finally {
+          canvas.width = canvas.height = 0;
+        }
       }
     } catch (failure) {
       notice = '未能读取本地图标，当前使用默认图标。';

@@ -213,6 +213,15 @@ const allDayLimit = 6;
 
   return {
     render,
+    visibleRange() {
+      const [start, end] = interval();
+      if (mode === 'month') {
+        const first = weekStart(start);
+        const last = shiftDay(weekStart(end), 6);
+        return [today(supportedDate(first) ? first : start), today(supportedDate(last) ? last : end)];
+      }
+      return [today(start), today(end)];
+    },
     connectWindow(scroller) {
       return windowModel && connectTimedWindow(scroller, windowModel, timedMarkup);
     },

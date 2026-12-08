@@ -57,6 +57,64 @@ parser.core.ruler.after('inline', 'almanac_task_lists', state => {
   }
 });
 
+// GFM alerts (`> [!NOTE]` / `TIP` / `IMPORTANT` / `WARNING` / `CAUTION`).
+parser.core.ruler.after('almanac_task_lists', 'almanac_alerts', state => {
+  const tokens = state.tokens;
+  for (let i = 0; i < tokens.length - 2; i++) {
+    if (tokens[i].type !== 'blockquote_open') continue;
+    if (tokens[i + 1].type !== 'paragraph_open' || tokens[i + 2].type !== 'inline') continue;
+    const match = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s|$)/i.exec(tokens[i + 2].content.trim());
+    if (!match) continue;
+    const kind = match[1].toLowerCase();
+    tokens[i].attrJoin('class', `markdown-alert markdown-alert-${kind}`);
+  }
+});
+
+// Display math blocks (`$$\n...\n$$`).
+parser.block.ruler.before('fence', 'almanac_math_block', (state, startLine, endLine, silent) => {
+  const pos = state.bMarks[startLine] + state.tShift[startLine];
+  const max = state.eMarks[startLine];
+  if (pos + 2 > max || state.src.slice(pos, pos + 2) !== '$$') return false;
+  const rest = state.src.slice(pos + 2, max).trim();
+  if (rest) return false;
+  let nextLine = startLine + 1;
+  let found = false;
+  while (nextLine < endLine) {
+    const linePos = state.bMarks[nextLine] + state.tShift[nextLine];
+    const lineMax = state.eMarks[nextLine];
+    if (state.src.slice(linePos, lineMax).trim() === '$$') {
+      found = true;
+      break;
+    }
+    nextLine++;
+  }
+  if (!found) return false;
+  if (silent) return true;
+  const content = state.getLines(startLine + 1, nextLine, state.tShift[startLine], false).replace(/\n$/, '');
+  const token = state.push('math_block', 'div', 0);
+  token.block = true;
+  token.content = content;
+  token.map = [startLine, nextLine + 1];
+  state.line = nextLine + 1;
+  return true;
+});
+
+parser.renderer.rules.math_block = (tokens, index) => {
+  const escaped = parser.utils.escapeHtml(tokens[index].content);
+  return `<div class="markdown-math"><pre><code>${escaped}</code></pre></div>\n`;
+};
+
+const defaultFence = parser.renderer.rules.fence;
+parser.renderer.rules.fence = (tokens, index, options, env, renderer) => {
+  const token = tokens[index];
+  const info = (token.info || '').trim().split(/\s+/)[0].toLowerCase();
+  if (info === 'mermaid') {
+    const escaped = parser.utils.escapeHtml(token.content);
+    return `<div class="document-mermaid"><div class="document-mermaid-preview"></div><pre class="document-mermaid-source"><code class="language-mermaid">${escaped}</code></pre></div>\n`;
+  }
+  return defaultFence ? defaultFence(tokens, index, options, env, renderer) : renderer.renderToken(tokens, index, options);
+};
+
 for (const type of ['th_open', 'td_open']) {
   parser.renderer.rules[type] = (tokens, index, options, _env, renderer) => {
     const token = tokens[index];
@@ -82,7 +140,7 @@ converter.addRule('taskListCheckbox', {
   replacement: (_content, node) => (node.checked || node.hasAttribute('checked') ? '[x] ' : '[ ] '),
 });
 const editableTokens = new Set(['paragraph_open', 'heading_open', 'bullet_list_open', 'ordered_list_open',
-  'table_open', 'blockquote_open', 'fence', 'code_block']);
+  'table_open', 'blockquote_open', 'fence', 'code_block', 'math_block']);
 
 export const imageType = name => ({
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif',
@@ -176,13 +234,16 @@ export function typedBlockMarkdown(value) {
   if (fence) {
     const closing = text.trimEnd().split('\n').at(-1).trim();
     if (closing.length < fence[1].length || closing !== fence[1][0].repeat(closing.length)) return null;
+  } else if (/^ {0,3}\$\$\n/.test(text)) {
+    const closing = text.trimEnd().split('\n').at(-1).trim();
+    if (closing !== '$$') return null;
   } else if (/^ {0,3}([-*_])(?:\s*\1){2,}$/.test(text)) {
     const blocks = markdownBlocks(text);
     return blocks.length === 1 && blocks[0].html.startsWith('<hr') ? text : null;
   } else if (!/^(?: {0,3}(?:#{1,6}\s+\S|>\s*\S|(?:[-+*]|\d+[.)])\s+\S)|\s*\|[^\n]+\n)/.test(text)) return null;
   if (text.trimStart().startsWith('|') && !text.endsWith('|')) return null;
   const blocks = markdownBlocks(text);
-  return blocks.length === 1 && blocks[0].editable && !blocks[0].html.startsWith('<p>') ? text : null;
+  return blocks.length === 1 && (blocks[0].editable || blocks[0].mermaid) && !blocks[0].html.startsWith('<p>') ? text : null;
 }
 
 export function renderTypedInline(text) {
@@ -213,12 +274,14 @@ export function markdownBlocks(text) {
       end++;
     }
     if (first.map) {
+      const mermaid = first.type === 'fence' && (first.info || '').trim().split(/\s+/)[0].toLowerCase() === 'mermaid';
       blocks.push({
         from: offsets[first.map[0]],
         to: Math.min(text.length, offsets[first.map[1]] - 1),
         html: parser.renderer.render(tokens.slice(i, end), parser.options, env),
-        editable: editableTokens.has(first.type),
+        editable: !mermaid && editableTokens.has(first.type),
         table: first.type === 'table_open',
+        mermaid,
       });
     }
     i = end;
@@ -237,6 +300,16 @@ converter.addRule('managedImage', {
 });
 
 export function blockMarkdown(element, original = '') {
+  if (element.querySelector(':scope > .document-mermaid')) {
+    if (original) return original;
+    const mermaidCode = element.querySelector('.document-mermaid-source > code')?.textContent?.replaceAll('\r\n', '\n').replace(/\n$/, '') ?? '';
+    return '```mermaid\n' + mermaidCode + '\n```';
+  }
+  const math = element.querySelector(':scope > .markdown-math > pre > code');
+  if (math) {
+    const body = (math.innerText ?? math.textContent ?? '').replaceAll('\r\n', '\n').replace(/\n$/, '');
+    return '$$\n' + body + '\n$$';
+  }
   const code = element.querySelector(':scope > pre > code');
   const opening = /^ {0,3}(`{3,}|~{3,})([^\n]*)/.exec(original);
   if (code && opening) {

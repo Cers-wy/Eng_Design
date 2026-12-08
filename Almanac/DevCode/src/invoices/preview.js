@@ -5,5 +5,6 @@ export function releaseCanvas(canvas) {
 
 export function replacePreview(container, ...content) {
   for (const canvas of container.querySelectorAll('canvas')) releaseCanvas(canvas);
+  for (const img of container.querySelectorAll('img')) { img.src = ''; img.removeAttribute('src'); }
   container.replaceChildren(...content);
 }

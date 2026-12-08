@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "almanac-desktop"
-version = "3.0.2"
+version = "3.0.3"
 dependencies = [
  "base64 0.22.1",
  "cc",

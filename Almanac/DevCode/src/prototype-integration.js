@@ -102,7 +102,11 @@ export function bindAlmanac(ui) {
   let defaultOrigin;
   const dataScope = () => {
     if (state.activeNav === 'prototypes') return 'documents';
-    return state.activeNav === 'tasks' && state.activeView === 'calendar' ? 'task-calendar' : state.activeNav;
+    if (state.activeNav === 'tasks' && state.activeView === 'calendar') {
+      const range = typeof work !== 'undefined' ? work?.calendarRange('task') : null;
+      return range ? `task-calendar:${range[0]}:${range[1]}` : 'task-calendar';
+    }
+    return state.activeNav;
   };
   const sidebarCounts = {};
   let attemptedScope;
@@ -127,7 +131,10 @@ export function bindAlmanac(ui) {
       Object.assign(sidebarCounts,{tasks:taskOpen,'req-pool':pendingPool,requirements:iterCount,invoices:failedInvoices});
     }
     if (scope === 'tasks') sidebarCounts.tasks = state.tasks.filter(task => !task.done).length;
-    if (scope === 'task-calendar') sidebarCounts.tasks = store.all('task').filter(task => !isDone(task)).length;
+    if (scope === 'task-calendar' || scope?.startsWith('task-calendar:')) {
+      // Keep existing total open task count when calendar loads a date-windowed subset.
+      if (sidebarCounts.tasks === undefined) sidebarCounts.tasks = store.all('task').filter(task => !isDone(task)).length;
+    }
     if (scope === 'req-pool') {
       sidebarCounts['req-pool'] = state.reqPool.length;
     }
@@ -386,7 +393,20 @@ export function bindAlmanac(ui) {
     if (defaultOrigin && !defaultOrigin.isConnected) defaultOrigin = undefined;
     if (pageChanged && previousPage === 'documents') documents?.unmountToolbar();
     if (pageChanged && previousPage === 'prototypes') prototypes?.unmount();
-    if (pageChanged && previousPage === 'requirements') work.clearBoardItems();
+    if (pageChanged && (previousPage === 'requirements' || (previousPage === 'tasks' && !cachedTaskBoard))) work.clearBoardItems();
+    if (pageChanged) {
+      if (state.activeNav !== 'tasks') state.tasks = [];
+      if (state.activeNav !== 'req-pool') state.reqPool = [];
+      if (state.activeNav !== 'invoices') state.invoices = [];
+    }
+    if ((previousLocation === 'tasks:calendar' || previousLocation === 'tasks:gantt') && location !== previousLocation) {
+      // Tear down giant calendar/gantt DOM & GPU layers before loading the next scope.
+      els.mainCanvas.replaceChildren();
+    }
+    if (positions.size > 32) {
+      const oldest = positions.keys().next().value;
+      if (oldest !== undefined) positions.delete(oldest);
+    }
     if (previousLocation) {
       const canvas = els.mainCanvas;
       const scroll = canvas.querySelector(innerScroller);
@@ -716,14 +736,17 @@ export function bindAlmanac(ui) {
         barAnchors.set(id, { start, end: start + endpoint.offsetWidth, y: row.offsetTop + row.offsetHeight / 2 });
       }
     }
+    let maxLinkY = 0;
     const links = edges.map(([parent, id]) => {
       const from = barAnchors.get(parent);
       const to = barAnchors.get(id);
       const turn = (to.y + from.y) / 2;
+      if (from.y > maxLinkY) maxLinkY = from.y;
+      if (to.y > maxLinkY) maxLinkY = to.y;
       return `<path d="M${from.end} ${from.y}H${from.end + 6}V${turn}H${to.start - 6}V${to.y}H${to.start}" marker-end="url(#schedule-arrow)"/>`;
     });
     if (links.length) body.insertAdjacentHTML('beforeend',
-      `<svg class="prototype-dependencies" width="${gridWidth}" height="${body.offsetHeight}" aria-hidden="true">
+      `<svg class="prototype-dependencies" width="${gridWidth}" height="${Math.min(body.offsetHeight, Math.ceil(maxLinkY + 24))}" aria-hidden="true">
         <defs><marker id="schedule-arrow" markerWidth="5" markerHeight="5" refX="4" refY="2" orient="auto">
           <path d="M0 0 5 2 0 4z" fill="currentColor" stroke="none"/></marker></defs>${links.join('')}</svg>`);
     ganttDisconnect = connectGantt(scroller, () => scheduling, async (id, days) => {

@@ -9,7 +9,8 @@
         "minWidth": 760,
         "minHeight": 570,
         "decorations": false,
-        "backgroundColor": "#111113"
+        "backgroundColor": "#111113",
+        "additionalBrowserArgs": "--disable-features=msSmartScreenProtection,msEdgeSidebarV2,EdgeCollections,Translate,AutofillServerCommunication,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion --disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync --disable-extensions --no-pings --renderer-process-limit=1 --js-flags=--max-old-space-size=192"
       }
     ]
   },

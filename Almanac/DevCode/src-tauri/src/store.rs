@@ -308,11 +308,26 @@ impl Store {
 
     #[cfg(test)]
     pub fn snapshot(&self) -> Result<Value> {
-        self.snapshot_query(None, false, false, false, false)
+        self.snapshot_query(None, false, false, false, false, None)
     }
 
     pub fn snapshot_scope(&self, scope: &str) -> Result<Value> {
-        let kinds: &[&str] = match scope {
+        let (base_scope, date_range) = if let Some(rest) = scope.strip_prefix("task-calendar:") {
+            let mut parts = rest.split(':');
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(start), Some(end), None)
+                    if start.len() == 10 && end.len() == 10 && start <= end
+                        && start.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+                        && end.bytes().all(|b| b.is_ascii_digit() || b == b'-') =>
+                {
+                    ("task-calendar", Some((start, end)))
+                }
+                _ => return Err("不支持的日历日期范围".into()),
+            }
+        } else {
+            (scope, None)
+        };
+        let kinds: &[&str] = match base_scope {
             "home" | "settings" | "tools" => &[],
             "tasks" => &["task", "project", "status", "category"],
             "task-calendar" | "requirements" => &["task", "requirement", "project", "status", "category"],
@@ -324,14 +339,15 @@ impl Store {
         };
         let mut data = self.snapshot_query(
             Some(kinds),
-            scope == "requirements",
-            scope == "req-pool",
-            scope == "task-calendar",
+            base_scope == "requirements",
+            base_scope == "req-pool",
+            base_scope == "task-calendar",
             true,
+            date_range,
         )?;
-        if scope == "home" {
+        if base_scope == "home" {
             data["overview"] = self.workspace_overview(&data["preferences"])?;
-        } else if scope == "tasks" {
+        } else if base_scope == "tasks" {
             // A task may show a link to its source; read just the linked identities, not the demand module.
             let mut stmt = self.db.prepare("SELECT r.id,
                 coalesce(json_extract(r.payload,'$.title'),'未命名'),
@@ -455,42 +471,75 @@ impl Store {
         unassigned_requirements_only: bool,
         assigned_requirements_only: bool,
         slim_descriptions: bool,
+        date_range: Option<(&str, &str)>,
     ) -> Result<Value> {
-        let (sql, args) = match kinds {
-            None => ("SELECT id,kind,payload,source FROM records ORDER BY rowid", None),
-            Some([]) => ("SELECT id,kind,payload,source FROM records WHERE 0", None),
-            Some(kinds) if unassigned_requirements_only => (
-                "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
-                 AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')='') ORDER BY rowid",
-                Some(serde_json::to_string(kinds).map_err(error)?),
+        let mut sql_args: Vec<String> = Vec::new();
+        let (sql, files_sql) = match kinds {
+            None => (
+                "SELECT id,kind,payload,source FROM records ORDER BY rowid",
+                "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f ORDER BY f.owner,f.original DESC,f.rowid",
             ),
-            Some(kinds) if assigned_requirements_only => (
-                "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
-                 AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')<>'') ORDER BY rowid",
-                Some(serde_json::to_string(kinds).map_err(error)?),
-            ),
-            Some(kinds) if linked_tasks_only => (
-                "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
-                 AND (kind<>'task' OR source IS NOT NULL) ORDER BY rowid",
-                Some(serde_json::to_string(kinds).map_err(error)?),
-            ),
-            Some(kinds) => (
-                "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1)) ORDER BY rowid",
-                Some(serde_json::to_string(kinds).map_err(error)?),
-            ),
+            Some([]) => ("SELECT id,kind,payload,source FROM records WHERE 0", ""),
+            Some(kinds) if assigned_requirements_only && date_range.is_some() => {
+                let (start, end) = date_range.unwrap();
+                sql_args.push(serde_json::to_string(kinds).map_err(error)?);
+                sql_args.push(start.to_owned());
+                sql_args.push(end.to_owned());
+                (
+                    "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
+                     AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')<>'')
+                     AND (kind NOT IN ('task','requirement')
+                          OR (coalesce(json_extract(payload,'$.start'),'')='' AND coalesce(json_extract(payload,'$.end'),'')='')
+                          OR (coalesce(nullif(json_extract(payload,'$.start'),''), json_extract(payload,'$.end'))<=?3
+                              AND coalesce(nullif(json_extract(payload,'$.end'),''), json_extract(payload,'$.start'))>=?2))
+                     ORDER BY rowid",
+                    "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner
+                     WHERE r.kind IN (SELECT value FROM json_each(?1))
+                     AND (r.kind<>'requirement' OR coalesce(json_extract(r.payload,'$.version'),'')<>'')
+                     AND (r.kind NOT IN ('task','requirement')
+                          OR (coalesce(json_extract(r.payload,'$.start'),'')='' AND coalesce(json_extract(r.payload,'$.end'),'')='')
+                          OR (coalesce(nullif(json_extract(r.payload,'$.start'),''), json_extract(r.payload,'$.end'))<=?3
+                              AND coalesce(nullif(json_extract(r.payload,'$.end'),''), json_extract(r.payload,'$.start'))>=?2))
+                     ORDER BY f.owner,f.original DESC,f.rowid",
+                )
+            }
+            Some(kinds) if unassigned_requirements_only => {
+                sql_args.push(serde_json::to_string(kinds).map_err(error)?);
+                (
+                    "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
+                     AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')='') ORDER BY rowid",
+                    "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) AND (r.kind<>'requirement' OR coalesce(json_extract(r.payload,'$.version'),'')='') ORDER BY f.owner,f.original DESC,f.rowid",
+                )
+            }
+            Some(kinds) if assigned_requirements_only => {
+                sql_args.push(serde_json::to_string(kinds).map_err(error)?);
+                (
+                    "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
+                     AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')<>'') ORDER BY rowid",
+                    "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) AND (r.kind<>'requirement' OR coalesce(json_extract(r.payload,'$.version'),'')<>'') ORDER BY f.owner,f.original DESC,f.rowid",
+                )
+            }
+            Some(kinds) if linked_tasks_only => {
+                sql_args.push(serde_json::to_string(kinds).map_err(error)?);
+                (
+                    "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
+                     AND (kind<>'task' OR source IS NOT NULL) ORDER BY rowid",
+                    "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) AND (r.kind<>'task' OR r.source IS NOT NULL) ORDER BY f.owner,f.original DESC,f.rowid",
+                )
+            }
+            Some(kinds) => {
+                sql_args.push(serde_json::to_string(kinds).map_err(error)?);
+                (
+                    "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1)) ORDER BY rowid",
+                    "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) ORDER BY f.owner,f.original DESC,f.rowid",
+                )
+            }
         };
         // Batch scoped attachment metadata only; do not materialize BLOBs.
         let mut metadata = HashMap::<String, Vec<FileInfo>>::new();
-        if !matches!(kinds, Some([])) {
-            let sql = match kinds {
-                None => "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f ORDER BY f.owner,f.original DESC,f.rowid",
-                Some(_) if unassigned_requirements_only => "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) AND (r.kind<>'requirement' OR coalesce(json_extract(r.payload,'$.version'),'')='') ORDER BY f.owner,f.original DESC,f.rowid",
-                Some(_) if assigned_requirements_only => "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) AND (r.kind<>'requirement' OR coalesce(json_extract(r.payload,'$.version'),'')<>'') ORDER BY f.owner,f.original DESC,f.rowid",
-                Some(_) if linked_tasks_only => "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) AND (r.kind<>'task' OR r.source IS NOT NULL) ORDER BY f.owner,f.original DESC,f.rowid",
-                _ => "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) ORDER BY f.owner,f.original DESC,f.rowid",
-            };
-            let mut statement = self.db.prepare_cached(sql).map_err(error)?;
-            let files = statement.query_map(rusqlite::params_from_iter(args.as_ref()), |r| {
+        if !files_sql.is_empty() {
+            let mut statement = self.db.prepare_cached(files_sql).map_err(error)?;
+            let files = statement.query_map(rusqlite::params_from_iter(sql_args.iter()), |r| {
                 Ok((r.get::<_, String>(0)?, FileInfo { id: r.get(1)?, name: r.get(2)?, original: r.get(3)?, size: r.get(4)? }))
             }).map_err(error)?;
             for row in files {
@@ -500,7 +549,7 @@ impl Store {
         }
         let mut query = self.db.prepare_cached(sql).map_err(error)?;
         let rows = query
-            .query_map(rusqlite::params_from_iter(args.as_ref()), |row| {
+            .query_map(rusqlite::params_from_iter(sql_args.iter()), |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
