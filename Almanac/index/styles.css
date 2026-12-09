@@ -502,13 +502,6 @@ kbd {
   white-space: nowrap;
 }
 
-.nav-badge {
-  margin-left: auto;
-  font-size: var(--font-size-caption);
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-}
-
 .unread-dot {
   margin-left: auto;
   width: 6px;
@@ -556,7 +549,6 @@ kbd {
 /* 折叠状态样式 */
 .app-shell.sidebar-collapsed .brand-name,
 .app-shell.sidebar-collapsed .nav-label,
-.app-shell.sidebar-collapsed .nav-badge,
 .app-shell.sidebar-collapsed .unread-dot,
 .app-shell.sidebar-collapsed .nav-group-title {
   display: none;
@@ -2365,15 +2357,15 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
   #app.sidebar-motion { transition: --shell-rail 200ms cubic-bezier(.22, .7, .24, 1); }
   #app.sidebar-motion .location-bar { transition: padding-inline-start 200ms cubic-bezier(.22, .7, .24, 1); }
   #app.sidebar-motion .sidebar { overflow-x: clip; }
-  #app.sidebar-motion :is(.brand-name, .nav-label, .nav-badge, .unread-dot, .nav-group-title) {
+  #app.sidebar-motion :is(.brand-name, .nav-label, .unread-dot, .nav-group-title) {
     opacity: 1;
     transition: opacity 115ms ease-out, display 115ms allow-discrete;
   }
-  #app.sidebar-motion.sidebar-collapsed :is(.brand-name, .nav-label, .nav-badge, .unread-dot, .nav-group-title) {
+  #app.sidebar-motion.sidebar-collapsed :is(.brand-name, .nav-label, .unread-dot, .nav-group-title) {
     opacity: 0;
   }
   @starting-style {
-    #app.sidebar-motion:not(.sidebar-collapsed) :is(.brand-name, .nav-label, .nav-badge, .unread-dot, .nav-group-title) {
+    #app.sidebar-motion:not(.sidebar-collapsed) :is(.brand-name, .nav-label, .unread-dot, .nav-group-title) {
       opacity: 0;
     }
   }

@@ -86,7 +86,14 @@ export default defineConfig({
       server.middlewares.use((request, response, next) => {
         const path = assets.get(request.url?.split('?')[0].slice(1));
         if (!path) return next();
-        response.setHeader('Content-Type', path.endsWith('.js') ? 'application/javascript' : 'application/octet-stream');
+        const type = path.endsWith('.js') ? 'application/javascript'
+          : path.endsWith('.css') ? 'text/css; charset=utf-8'
+          : path.endsWith('.woff2') ? 'font/woff2'
+          : path.endsWith('.woff') ? 'font/woff'
+          : path.endsWith('.ttf') ? 'font/ttf'
+          : path.endsWith('.svg') ? 'image/svg+xml'
+          : 'application/octet-stream';
+        response.setHeader('Content-Type', type);
         createReadStream(path).pipe(response);
       });
     },

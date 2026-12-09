@@ -108,7 +108,6 @@ export function bindAlmanac(ui) {
     }
     return state.activeNav;
   };
-  const sidebarCounts = {};
   let attemptedScope;
   let pendingLoad;
   const store = createStore(() => {
@@ -126,23 +125,6 @@ export function bindAlmanac(ui) {
       ? records('invoices').map(record => describeRecord(store, record)) : [];
     ready = true;
     error = undefined;
-    if (scope === 'home' && store.overview) {
-      const {taskOpen,pendingPool,iterations: iterCount,failedInvoices} = store.overview;
-      Object.assign(sidebarCounts,{tasks:taskOpen,'req-pool':pendingPool,requirements:iterCount,invoices:failedInvoices});
-    }
-    if (scope === 'tasks') sidebarCounts.tasks = state.tasks.filter(task => !task.done).length;
-    if (scope === 'task-calendar' || scope?.startsWith('task-calendar:')) {
-      // Keep existing total open task count when calendar loads a date-windowed subset.
-      if (sidebarCounts.tasks === undefined) sidebarCounts.tasks = store.all('task').filter(task => !isDone(task)).length;
-    }
-    if (scope === 'req-pool') {
-      sidebarCounts['req-pool'] = state.reqPool.length;
-    }
-    if (scope === 'requirements') {
-      sidebarCounts['req-pool'] = store.all('requirement').filter(record => !record.fields.version).length;
-      sidebarCounts.requirements = iterations.all().length;
-    }
-    if (scope === 'invoices') sidebarCounts.invoices = state.invoices.filter(invoice => invoice.recognitionFailed).length;
     renderAll();
   }, dataScope);
   let documents;
@@ -907,7 +889,6 @@ export function bindAlmanac(ui) {
       els.btnCreate.setAttribute('aria-label', label);
       els.btnCreate.dataset.tooltip = label + ' (C)';
     }
-    for (const [page,count] of Object.entries(sidebarCounts)) document.getElementById('badge-'+page).textContent=count;
     const hasViewSettings = page === 'tasks';
     els.btnDisplay.hidden = !hasViewSettings;
     els.btnDisplay.setAttribute('aria-haspopup', 'dialog');

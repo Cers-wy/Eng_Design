@@ -103,8 +103,7 @@ body.native-mac .window:not(:has(.side.collapsed)) #chrome-navigation { min-widt
 .nav-item.active { background: var(--nav-selection); color: var(--ink); font-weight: 650; }
 .nav-item:active { background: var(--control-focus); }
 .nav-item.branch-active, .nav-item:is(.active, .branch-active) > svg { color: var(--brand-d); }
-.nav-item .count { color: inherit; background: var(--brand-50); }
-.nav-item :is(.count, .chevron) { margin-left: auto; flex: none; }
+.nav-item .chevron { margin-left: auto; flex: none; }
 .nav-item .chevron { display: grid; place-items: center; }
 .nav-item .chevron svg { width: 12px; height: 12px; transition: transform 160ms var(--nav-ease); }
 .nav-item[aria-expanded="true"] .chevron svg { transform: rotate(90deg); }
@@ -128,8 +127,8 @@ body.native-mac .window:not(:has(.side.collapsed)) #chrome-navigation { min-widt
 .subnav-items { min-width: 0; min-height: 0; overflow: clip; }
 .side:not(.collapsed) .subnav-items { padding-inline-start: 12px; }
 .subnav-items > .nav-item:first-child { margin-top: 4px; }
-.side :is(.brand-name, .nav-label, .nav-item .count, .chevron) { transition: opacity 140ms var(--nav-ease), transform 180ms var(--nav-ease); }
-.side.collapsed :is(.brand-name, .nav-label, .nav-item .count, .chevron) { opacity: 0; transform: translateX(-8px); }
+.side :is(.brand-name, .nav-label, .chevron) { transition: opacity 140ms var(--nav-ease), transform 180ms var(--nav-ease); }
+.side.collapsed :is(.brand-name, .nav-label, .chevron) { opacity: 0; transform: translateX(-8px); }
 .nav-bottom {
   flex: none; margin-inline: var(--nav-inset); padding-block: 8px 12px;
   border-block-start: 1px solid var(--workspace-edge);
@@ -141,7 +140,7 @@ body.native-mac .window:not(:has(.side.collapsed)) #chrome-navigation { min-widt
 }
 .content:is([data-page="dash"], [data-page="task"], [data-page="req"], [data-page="reqpool"], [data-page="inv"]) { padding: 0; }
 @media (prefers-reduced-motion: reduce) {
-  .content, .side, .side :is(.brand-name, .nav-label, .nav-item .count, .chevron, .chevron svg, .subnav) { transition: none; }
+  .content, .side, .side :is(.brand-name, .nav-label, .chevron, .chevron svg, .subnav) { transition: none; }
 }
 .content:focus { outline: none; }
 .page-head {

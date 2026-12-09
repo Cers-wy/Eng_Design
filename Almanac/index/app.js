@@ -363,11 +363,6 @@ function renderSidebarState() {
     else btn.removeAttribute('aria-current');
   });
 
-  document.getElementById('badge-tasks').textContent = state.tasks.filter(t => !(t.done ?? (t.status === '已完成'))).length;
-  document.getElementById('badge-req-pool').textContent = state.reqPool.filter(r => r.status === '待评估').length;
-  document.getElementById('badge-requirements').textContent = state.requirements.length;
-  document.getElementById('badge-invoices').textContent = state.invoices.filter(i => i.recognitionFailed ?? (i.status === '待审核')).length;
-
   const backBtn = document.querySelector('[data-action="nav-back"]');
   const fwdBtn = document.querySelector('[data-action="nav-forward"]');
   if (backBtn) backBtn.disabled = historyIndex <= 0;
