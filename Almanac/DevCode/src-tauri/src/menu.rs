@@ -1,25 +1,13 @@
 use tauri::{
     menu::{
-        AboutMetadata, Menu, MenuItem, PredefinedMenuItem as Item, Submenu, HELP_SUBMENU_ID,
-        WINDOW_SUBMENU_ID,
+        Menu, MenuItem, PredefinedMenuItem as Item, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
     },
     AppHandle, Runtime,
 };
 
 pub fn chinese<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let package = app.package_info();
-    let about = AboutMetadata {
-        name: Some(package.name.clone()),
-        version: Some(package.version.to_string()),
-        copyright: app.config().bundle.copyright.clone(),
-        authors: app
-            .config()
-            .bundle
-            .publisher
-            .clone()
-            .map(|publisher| vec![publisher]),
-        ..Default::default()
-    };
+    let about = MenuItem::with_id(app, "show-about", "关于 EngDesign", true, None::<&str>)?;
 
     #[cfg(target_os = "macos")]
     let application = Submenu::with_items(
@@ -27,18 +15,18 @@ pub fn chinese<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         &package.name,
         true,
         &[
-            &Item::about(app, Some("关于 Almanac"), Some(about))?,
+            &about,
             &Item::separator(app)?,
             &Item::services(app, Some("服务"))?,
             &Item::separator(app)?,
-            &Item::hide(app, Some("隐藏 Almanac"))?,
+            &Item::hide(app, Some("隐藏 EngDesign"))?,
             &Item::hide_others(app, Some("隐藏其他应用"))?,
             &Item::show_all(app, Some("显示全部"))?,
             &Item::separator(app)?,
             &MenuItem::with_id(
                 app,
                 "almanac-quit",
-                "退出 Almanac",
+                "退出 EngDesign",
                 true,
                 Some("CmdOrCtrl+Q"),
             )?,
@@ -52,7 +40,7 @@ pub fn chinese<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         &[
             &Item::close_window(app, Some("关闭窗口"))?,
             #[cfg(target_os = "windows")]
-            &Item::quit(app, Some("退出 Almanac"))?,
+            &Item::quit(app, Some("退出 EngDesign"))?,
         ],
     )?;
     let edit = Submenu::with_items(
@@ -96,7 +84,7 @@ pub fn chinese<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         true,
         &[
             #[cfg(not(target_os = "macos"))]
-            &Item::about(app, Some("关于 Almanac"), Some(about))?,
+            &about,
         ],
     )?;
     Menu::with_items(

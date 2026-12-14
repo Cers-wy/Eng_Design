@@ -14,6 +14,15 @@ for (const directory of ['cmaps', 'standard_fonts']) {
   }
 }
 
+const vditor = join(dependency('vditor'), 'dist');
+for (const dir of ['js', 'css', 'images']) {
+  for (const file of readdirSync(join(vditor, dir), { recursive: true, withFileTypes: true })) {
+    if (!file.isFile()) continue;
+    const path = join(file.parentPath, file.name);
+    assets.set('vditor/dist/' + path.slice(vditor.length + 1).replaceAll('\\', '/'), path);
+  }
+}
+
 // macOS uses the system Vision sidecar, so only Windows and web builds need these assets.
 const localOcr = !['darwin', 'macos'].includes(process.env.TAURI_ENV_PLATFORM);
 if (localOcr) {
@@ -88,6 +97,8 @@ export default defineConfig({
         if (!path) return next();
         const type = path.endsWith('.js') ? 'application/javascript'
           : path.endsWith('.css') ? 'text/css; charset=utf-8'
+          : path.endsWith('.css') ? 'text/css'
+          : path.endsWith('.png') ? 'image/png'
           : path.endsWith('.woff2') ? 'font/woff2'
           : path.endsWith('.woff') ? 'font/woff'
           : path.endsWith('.ttf') ? 'font/ttf'

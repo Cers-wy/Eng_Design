@@ -1,11 +1,15 @@
+import { markdownTarget } from './links.js';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { call, chooseFiles, fileName } from '../core/api.js';
 import { button, dialogButton, esc, field, icon, openModal, problemText, select } from '../core/ui.js';
 import { embeddedImage, imageDestination, imageFolder, imageReferences, imageType, markdownWithImage, recoverPastedMarkdown } from './markdown.js';
-import { createLiveMarkdownEditor } from './cm-live-markdown.js';
+import { createLiveMarkdownEditor } from './ir-editor.js';
+import meetingTemplate from '../../../templates/会议纪要模版.md?raw';
+import { today } from '../core/ui.js';
 import { iterationDocumentId } from '../work/iteration-model.js';
 import { groupFields, prototypeUrl } from '../prototype-utils.js';
 import './workspace.css';
+import './reading.css';
 
 const control = (action, label, glyph, text = false) => button('doc-' + action, label, glyph, {
   text, quiet: true,
@@ -62,7 +66,8 @@ export function documentsWorkspace(store, links = {}) {
   <button type="button" class="document-library-toggle" data-action="doc-toggle-library" aria-controls="document-library" aria-expanded="true" aria-label="收起文档列表" data-tooltip="收起文档列表">${icon('chevron-left')}</button>
   <section class="document-detail" aria-label="文档内容">
     <div class="document-start" hidden><p>还没有打开文档</p>
-      ${control('new', '新建文档', 'plus', true)}
+      ${control('new', '新建 PRD', 'plus', true)}
+      ${control('meeting', '新建会议纪要', 'calendar', true)}
       ${control('import', '导入 Markdown', 'folder-open', true)}</div>
     <div class="document-panes">
       <div class="document-main">
@@ -95,10 +100,10 @@ export function documentsWorkspace(store, links = {}) {
   titleContext.className = 'document-title-context';
   titleContext.innerHTML = `
     <div class="document-library-actions" role="group" aria-label="文档列表操作">
-      ${control('new', '新建文档', 'add')}${control('import', '导入 Markdown', 'folder-open')}
+      ${control('new', '新建 PRD', 'add')}${control('meeting', '新建会议纪要', 'calendar')}${control('import', '导入 Markdown', 'folder-open')}
     </div>
     <div class="document-identity" hidden>
-      ${control('exit', '退出当前文档', 'doc-gg-close')}
+
       <span class="document-filename" data-document-name></span>
       <span class="document-state" role="status"></span>
     </div>`;
@@ -111,10 +116,11 @@ export function documentsWorkspace(store, links = {}) {
   titleTools.setAttribute('aria-label', '文档操作');
   titleTools.hidden = true;
   titleTools.innerHTML = `
-    ${control('mode', '切换到 Markdown 源码', 'doc-gg-code-slash')}
+    ${control('mode', 'Markdown 源码', 'doc-gg-code-slash')}
     ${control('group', '文档归属', 'doc-gg-git-fork')}
     ${control('prototype', '关联原型', 'doc-gg-link')}
-    ${control('iteration', '定位所属迭代', 'doc-gg-arrow-top-right')}`;
+    ${control('iteration', '定位所属迭代', 'doc-gg-arrow-top-right')}
+    ${control('exit', '关闭当前文档', 'doc-gg-close')}`;
 
   const find = selector => root.querySelector(selector);
   const editorShell = find('.document-editor-shell');
@@ -144,10 +150,12 @@ export function documentsWorkspace(store, links = {}) {
   let listLoaded = false;
   let listLoad;
   let busy = false;
+  let openRequest = 0;
   let autoSaveTimer;
   let saving;
   let navigationRequest = 0;
   let useSource = false;
+  let reading = false;
   let prototypeOpen = false;
   let frameReady = false;
   let frameToken;
@@ -246,6 +254,7 @@ export function documentsWorkspace(store, links = {}) {
     const record = draft;
     if (!record || !file) return '';
     const data = new Uint8Array(await file.arrayBuffer());
+    if (record !== draft) return '';
     if (data.length > 32 * 1024 * 1024) {
       status('图片超过 32MB，无法插入', true);
       return '';
@@ -257,10 +266,21 @@ export function documentsWorkspace(store, links = {}) {
     return src;
   }
 
-  function openExternalUrl(href) {
-    if (href && /^(?:https?:|mailto:)/i.test(href)) {
-      report(call('open_external_url', { url: href }));
+  async function openMarkdownLink(href) {
+    if (!draft || busy) return;
+    const { url, name, anchor } = markdownTarget(href);
+    if (url) return call('open_external_url', { url });
+    if (!name || name === draft.name) return editorHost.jump(anchor);
+    if (/\.html?$/i.test(name)) {
+      if (!draft.prototype || fileName(draft.prototype) !== name) throw new Error('请先关联此 HTML 原型');
+      if (!prototypeOpen) await openPrototype();
+      return;
     }
+    if (!/\.(md|markdown)$/i.test(name)) throw new Error('不支持此文件类型');
+    const matches = entries.filter(item => item.name.normalize() === name.normalize());
+    if (!matches.length) throw new Error('请先将「' + name + '」导入文档库');
+    if (matches.length > 1) throw new Error('存在同名文档，请从文档库选择');
+    await openDocument(matches[0].id, anchor);
   }
 
   function ensureEditor(initialMarkdown = '') {
@@ -268,6 +288,7 @@ export function documentsWorkspace(store, links = {}) {
     editorHost = createLiveMarkdownEditor(editorContainer, {
       initialValue: initialMarkdown,
       live: !useSource,
+      reading,
       onInput(value, cursor) {
         if (!draft) return;
         replaceText(value, cursor);
@@ -280,7 +301,8 @@ export function documentsWorkspace(store, links = {}) {
         return imageSource(draft, url);
       },
       onUploadImage: uploadEditorImage,
-      onOpenLink: openExternalUrl,
+      onError: message => status(message, true),
+      onOpenLink: href => report(openMarkdownLink(href)),
     });
     return editorHost;
   }
@@ -292,13 +314,12 @@ export function documentsWorkspace(store, links = {}) {
     host.destroy();
   }
 
-  function syncEditorFromDraft(resetHistory = true) {
+  function syncEditorFromDraft(anchor) {
     if (!draft) return;
     if (!editorHost) {
       ensureEditor(draft.markdown);
     } else {
-      editorHost.setValue(draft.markdown, resetHistory);
-      editorHost.setLiveMode(!useSource);
+      editorHost.setValue(draft.markdown, !useSource, reading, anchor);
     }
   }
 
@@ -361,7 +382,7 @@ export function documentsWorkspace(store, links = {}) {
   editorShell.addEventListener('contextmenu', event => {
     if (!draft || busy) return;
     event.preventDefault();
-    if (event.ctrlKey && event.target.closest('.cm-md-link, a[href]')) return;
+    if (reading || (event.ctrlKey && event.target.closest('.cm-md-link, a[href]'))) return;
     openInsertMenu({ x: event.clientX, y: event.clientY }, event.target);
   });
 
@@ -376,6 +397,7 @@ export function documentsWorkspace(store, links = {}) {
 
   function openContext(row, point) {
     if (!row || busy) return;
+    openRequest++;
     const id = row.dataset.documentId;
     const entry = id === draft?.id ? draft : entries.find(item => item.id === id);
     if (!entry) return;
@@ -443,11 +465,10 @@ export function documentsWorkspace(store, links = {}) {
       libraryToggle.innerHTML = icon(libraryCollapsed ? 'chevron-right' : 'chevron-left');
     }
     const mode = action('mode');
-    const modeLabel = useSource ? '返回即时预览 (Ctrl+/)' : '切换到 Markdown 源码 (Ctrl+/)';
-    mode.setAttribute('aria-pressed', String(useSource));
+    const modeLabel = useSource ? '即时预览' : 'Markdown 源码';
+    mode.dataset.tooltip = modeLabel;
     if (mode.getAttribute('aria-label') !== modeLabel) {
       mode.setAttribute('aria-label', modeLabel);
-      mode.dataset.tooltip = modeLabel;
       mode.innerHTML = icon(useSource ? 'doc-gg-eye' : 'doc-gg-code-slash');
     }
     action('prototype').setAttribute('aria-pressed', String(prototypeOpen));
@@ -456,17 +477,12 @@ export function documentsWorkspace(store, links = {}) {
     name.title = fileTitle;
     const group = draft?.group;
     action('iteration').hidden = !group?.iteration || !links.findIteration?.(group.project, group.iteration);
+    action('group').hidden = Boolean(draft?.meeting);
     action('group').dataset.tooltip = group?.project
       ? '文档归属 · ' + projectName(group.project) + ' / ' + (group.iteration || '未分配迭代')
       : '文档归属 · 未分组';
-    find('.document-main').inert = busy;
-    for (const scope of [root, titleContext, titleTools]) {
-      for (const controlButton of scope.querySelectorAll('button')) {
-        if (!controlButton.closest('.cm-editor')) controlButton.disabled = busy;
-      }
-    }
     paintSaveState();
-    action('capture').disabled ||= !frameReady;
+    action('capture').disabled = busy || !frameReady || reading;
     action('unlink').hidden = !draft?.prototype;
     prototypePane.hidden = !current || !prototypeOpen;
     editorShell.toggleAttribute('data-source-mode', useSource);
@@ -480,41 +496,34 @@ export function documentsWorkspace(store, links = {}) {
   }
 
   const projectKey = project => JSON.stringify([project]);
-  const iterationKey = (project, iteration) => JSON.stringify([project, iteration]);
   const row = (entry, depth = 1) => `<button type="button" class="document-row" data-depth="${depth}" aria-haspopup="menu" data-document-id="${esc(entry.id)}"
     ${entry.id === draft?.id ? 'aria-current="true"' : ''} title="${esc(entry.name)}"><span class="document-row-label">${esc(entry.name)}</span></button>`;
   const section = (key, label, count, contents, depth = 0) => `<details class="document-group" data-depth="${depth}" data-group-key="${esc(key)}"
-    ${collapsedGroups.has(key) ? '' : 'open'}><summary title="${esc(label)}"><span class="document-group-label">${esc(label)}</span>
+    ${collapsedGroups.has(key) ? '' : 'open'}><summary title="${esc(label)}">${depth ? icon('folder-open') : ''}<span class="document-group-label">${esc(label)}</span>
     <span class="document-group-count">${count}</span></summary><div class="document-group-items">${contents}</div></details>`;
 
   function expand(group) {
     collapsedGroups.delete(projectKey(group.project));
-    collapsedGroups.delete(iterationKey(group.project, group.iteration));
+    collapsedGroups.delete(draft?.meeting ? 'meeting' : 'prd');
   }
 
   function paintList() {
     closeContext();
     const listed = entries.map(item => item.id === draft?.id ? draft : item);
     if (draft && !entries.some(item => item.id === draft.id)) listed.unshift(draft);
-    const projects = new Map();
+    const projects = new Map(), meetings = [];
     for (const entry of listed) {
-      const { project, iteration } = entry.group ?? emptyGroup;
-      if (!projects.has(project)) projects.set(project, new Map());
-      const iterations = projects.get(project);
-      if (!iterations.has(iteration)) iterations.set(iteration, []);
-      iterations.get(iteration).push(entry);
+      if (entry.meeting) { meetings.push(entry); continue; }
+      const id = entry.group?.project ?? null;
+      if (!projects.has(id)) projects.set(id, { label: entry.folder || projectName(id), items: [] });
+      projects.get(id).items.push(entry);
     }
-    const byName = ([left], [right], label = value => value) => {
-      if (!left || !right) return Number(Boolean(right)) - Number(Boolean(left));
-      return nameOrder.compare(label(left), label(right));
-    };
-    list.innerHTML = [...projects].sort((a, b) => byName(a, b, projectName)).map(([project, iterations]) => {
-      const contents = [...iterations].sort((a, b) => byName(a, b)).map(([iteration, items]) =>
-        project ? section(iterationKey(project, iteration), iteration || '未分配迭代', items.length, items.map(item => row(item, 2)).join(''), 1)
-          : items.map(item => row(item, 1)).join('')).join('');
-      const count = [...iterations.values()].reduce((total, items) => total + items.length, 0);
-      return section(projectKey(project), projectName(project), count, contents, 0);
-    }).join('');
+    const folders = [...projects].sort((a,b) => nameOrder.compare(a[1].label,b[1].label))
+      .map(([id, {label,items}]) => section(projectKey(id), label, items.length,
+        items.sort((a,b) => nameOrder.compare(a.name,b.name)).map(item => row(item,2)).join(''),1)).join('');
+    meetings.sort((a,b) => nameOrder.compare(b.name,a.name));
+    list.innerHTML = section('prd', 'PRD', listed.length - meetings.length, folders)
+      + section('meeting', '会议纪要', meetings.length, meetings.map(item => row(item)).join(''));
   }
 
   function editGroup(origin) {
@@ -526,6 +535,7 @@ export function documentsWorkspace(store, links = {}) {
       onChange: group.onChange,
       async onSubmit(form, close) {
         record.group = group.read(form);
+        record.folder = entries.find(item => item.group?.project === record.group.project)?.folder;
         expand(record.group);
         paintList();
         paintControls();
@@ -552,19 +562,28 @@ export function documentsWorkspace(store, links = {}) {
     return request;
   }
 
-  function selectDraft(next, { recover = false } = {}) {
+  function selectDraft(next, { recover = false, anchor } = {}) {
+    openRequest++;
+    const selected = recover && list.querySelector('[data-document-id="' + CSS.escape(next.id) + '"]');
     draft = next;
     expand(draft.group);
     const recovered = recover ? recoverPastedMarkdown(draft.markdown) : undefined;
     if (recovered !== undefined) draft.markdown = recovered;
-    useSource = prototypeOpen = frameReady = false;
+    reading = useSource = prototypeOpen = frameReady = false;
     releaseImages();
     position = 0;
     releasePrototype();
     status();
-    paintList();
+    if (selected) {
+      closeContext();
+      list.querySelector('[aria-current="true"]')?.removeAttribute('aria-current');
+      selected.setAttribute('aria-current', 'true');
+      for (let group = selected.closest('details'); group; group = group.parentElement.closest('details')) {
+        if (!group.open) group.open = true;
+      }
+    } else paintList();
     paintControls();
-    syncEditorFromDraft(true);
+    syncEditorFromDraft(anchor);
     if (recovered !== undefined) status('已恢复粘贴的 Markdown 排版，保存后会更新文档。');
   }
 
@@ -608,7 +627,7 @@ export function documentsWorkspace(store, links = {}) {
       name: assetName, data: (await dataUrl(data, imageType(assetName))).split(',')[1],
     })));
     await call('save_document', { draft: { id: record.id, name: title, markdown,
-      images, group, original: saved ?? null, prototypeToken } });
+      images, group, meeting: Boolean(record.meeting), original: saved ?? null, prototypeToken } });
     if (record.name === nameAtSave && nameAtSave !== title) {
       record.name = title;
       name.textContent = name.title = title;
@@ -621,7 +640,8 @@ export function documentsWorkspace(store, links = {}) {
     }
     const previous = entries.find(item => item.id === record.id);
     if (!previous || previous.name !== title || !sameGroup(previous.group ?? emptyGroup, group)) {
-      entries = [{ id: record.id, name: title, group }, ...entries.filter(item => item.id !== record.id)];
+      entries = await call('list_documents');
+      if (record.group === group) record.folder = entries.find(item => item.id === record.id)?.folder;
       const focused = list.contains(document.activeElement) ? document.activeElement.dataset.documentId : undefined;
       paintList();
       if (focused) list.querySelector(`[data-document-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
@@ -630,6 +650,7 @@ export function documentsWorkspace(store, links = {}) {
   }
 
   function clearDraft() {
+    openRequest++;
     clearTimeout(autoSaveTimer);
     autoSaveTimer = undefined;
     closeInsertMenu();
@@ -637,7 +658,7 @@ export function documentsWorkspace(store, links = {}) {
     releasePrototype();
     draft = undefined;
     position = 0;
-    useSource = prototypeOpen = false;
+    reading = useSource = prototypeOpen = false;
     destroyEditor();
   }
 
@@ -651,12 +672,17 @@ export function documentsWorkspace(store, links = {}) {
   }
 
   async function allowChange() {
+    editorHost?.flush();
     if (busy) return false;
     clearTimeout(autoSaveTimer);
     autoSaveTimer = undefined;
     try {
       if (saving) await saving;
-      while (dirty()) await save();
+      editorHost?.flush();
+      while (dirty()) {
+        await save();
+        editorHost?.flush();
+      }
       return true;
     } catch {
       return false;
@@ -732,14 +758,22 @@ export function documentsWorkspace(store, links = {}) {
     }));
   });
 
-  async function openDocument(id) {
-    if (id === draft?.id || !await allowChange()) return;
-    await run(async () => {
-      const stored = await call('read_document', { id });
-      const group = stored.group ?? emptyGroup;
-      selectDraft({ id, ...stored, group, saved: { ...stored, group },
-        images: new Set(stored.images), pending: new Map(), prototypeToken: null }, { recover: true });
-    });
+  async function openDocument(id, anchor) {
+    const request = ++openRequest;
+    if (id === draft?.id || busy) return;
+    // Read without disabling the toolbar. Later clicks supersede slow reads.
+    let stored;
+    try {
+      stored = await call('read_document', { id });
+    } catch (error) {
+      if (request === openRequest) throw error;
+      return;
+    }
+    // Flush after the read so edits made while waiting are included.
+    if (request !== openRequest || !await allowChange() || request !== openRequest || !root.isConnected) return;
+    const group = stored.group ?? emptyGroup;
+    selectDraft({ id, ...stored, group, saved: { ...stored, group },
+      images: new Set(stored.images), pending: new Map(), prototypeToken: null }, { recover: true, anchor });
   }
 
   function fresh(file = '未命名.md', markdown = '') {
@@ -892,7 +926,7 @@ export function documentsWorkspace(store, links = {}) {
       editorHost.insertValue(inserted);
     } else {
       replaceText(insert.text, insert.caret);
-      syncEditorFromDraft(false);
+      syncEditorFromDraft();
     }
     status('已插入原型截图');
     return () => editorHost?.focus();
@@ -900,7 +934,9 @@ export function documentsWorkspace(store, links = {}) {
 
   async function run(operation) {
     if (busy) return;
+    openRequest++;
     busy = true;
+    for (const scope of [root, titleContext, titleTools]) scope.inert = true;
     paintControls();
     root.toggleAttribute('aria-busy', true);
     status();
@@ -908,6 +944,7 @@ export function documentsWorkspace(store, links = {}) {
     catch (error) { status(problemText(error), true); throw error; }
     finally {
       busy = false;
+      for (const scope of [root, titleContext, titleTools]) scope.inert = false;
       root.removeAttribute('aria-busy');
       paintControls();
     }
@@ -917,7 +954,26 @@ export function documentsWorkspace(store, links = {}) {
     void promise.catch(error => status(problemText(error), true));
   }
 
-  function keyed(key, origin) {
+  async function keyed(key, origin) {
+    openRequest++;
+    if (key === 'meeting') {
+      if (!await allowChange()) return;
+      const date = today();
+      openModal('新建会议纪要', field('会议主题', 'subject', '', 'text', 'required autofocus maxlength="120"') +
+        field('会议日期', 'date', date, 'date', 'required'), {
+        origin, compact: true, actions: dialogButton('submit-modal', '新建', { primary: true }),
+        async onSubmit(form, close) {
+          const day = form.elements.date.value, subject = form.elements.subject.value.trim();
+          if (/[\\/]/.test(subject)) throw new Error('会议主题不能包含路径分隔符');
+          if (!await allowChange()) return;
+          close();
+          selectDraft({ ...fresh(day + ' ' + subject + '.md', meetingTemplate.replace('2022-01-20', day)), meeting: true });
+          await save();
+          editorHost?.focus();
+        },
+      });
+      return;
+    }
     if (key === 'new') return create();
     if (key === 'import') return importDocument();
     if (key === 'exit') return exitDocument();
@@ -935,10 +991,11 @@ export function documentsWorkspace(store, links = {}) {
       if (item) links.openIteration?.(item);
       return;
     }
-    if (key === 'mode') {
+    if (key === 'mode' || key === 'preview') {
       closeInsertMenu();
-      useSource = !useSource;
-      editorHost?.setLiveMode(!useSource);
+      reading = key === 'preview' && !reading;
+      useSource = key === 'mode' && !useSource;
+      editorHost?.setMode(!useSource, reading);
       paintControls();
       editorHost?.focus();
       return;
@@ -966,14 +1023,6 @@ export function documentsWorkspace(store, links = {}) {
   }, true);
 
   function handleDocumentClick(event) {
-    const link = event.target.closest('a[href]');
-    if (link) {
-      event.preventDefault();
-      if ((event.ctrlKey || event.metaKey) && event.button === 0 && editorShell.contains(link)) {
-        openExternalUrl(link.getAttribute('href')?.trim());
-      }
-      return;
-    }
     const target = event.target.closest('button');
     if (!target || busy) return;
     const key = target.dataset.action;
@@ -989,7 +1038,8 @@ export function documentsWorkspace(store, links = {}) {
     const target = event.target.closest('button');
     if (!target || busy || !draft) return;
     event.stopPropagation();
-    report(Promise.resolve().then(() => keyed(target.dataset.action.slice(4), target)));
+    const key = target.dataset.action.slice(4);
+    report(keyed(key === 'mode' && event.shiftKey ? 'preview' : key, target));
   });
 
   function documentSaveShortcut(event) {
@@ -999,7 +1049,7 @@ export function documentsWorkspace(store, links = {}) {
       report(allowChange());
     } else if (event.key === '/' || event.code === 'Slash') {
       event.preventDefault();
-      keyed('mode');
+      if (!busy && !event.repeat) report(keyed(event.shiftKey ? 'preview' : 'mode'));
     }
   }
 
@@ -1037,10 +1087,10 @@ export function documentsWorkspace(store, links = {}) {
         canvas.replaceChildren(root);
         mountAbort?.abort();
         mountAbort = new AbortController();
-        document.addEventListener('keydown', documentSaveShortcut, { signal: mountAbort.signal });
+        document.addEventListener('keydown', documentSaveShortcut, { capture: true, signal: mountAbort.signal });
         themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
         if (draft) {
-          syncEditorFromDraft(false);
+          syncEditorFromDraft();
         }
         if (draft?.prototype && prototypeOpen && !frameToken) report(loadPrototype(draft));
       }
@@ -1058,6 +1108,7 @@ export function documentsWorkspace(store, links = {}) {
       paintControls();
     },
     unmountToolbar() {
+      openRequest++;
       clearTimeout(autoSaveTimer);
       autoSaveTimer = undefined;
       listLoad = undefined;
@@ -1078,6 +1129,7 @@ export function documentsWorkspace(store, links = {}) {
     },
     guard(proceed) {
       const request = ++navigationRequest;
+      editorHost?.flush();
       if (!dirty() && !saving && !busy) { proceed(); return; }
       report(allowChange().then(leave => { if (leave && request === navigationRequest) proceed(); }));
     },
@@ -1096,6 +1148,7 @@ export function documentsWorkspace(store, links = {}) {
     installCloseGuard() {
       const appWindow = getCurrentWindow();
       return appWindow.onCloseRequested(async event => {
+        editorHost?.flush();
         if (!root.isConnected || (!dirty() && !saving && !busy)) return;
         if (!await allowChange()) event.preventDefault();
       });

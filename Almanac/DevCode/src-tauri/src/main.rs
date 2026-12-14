@@ -3,10 +3,10 @@
 mod app_icon;
 #[cfg(target_os = "windows")]
 mod app_icon_windows;
-#[cfg(any(target_os = "windows", test))]
 mod data_location;
 mod documents;
 mod git_sync;
+mod library;
 #[cfg(not(target_os = "windows"))]
 mod menu;
 mod prototype_capture;
@@ -20,7 +20,7 @@ use std::{
     sync::Mutex,
 };
 use store::{error, read_file, Result, Save, Store};
-use tauri::{ipc::Response, Manager};
+use tauri::{ipc::Response, Emitter, Manager};
 
 struct AppStore(Mutex<Store>);
 
@@ -31,7 +31,15 @@ async fn access<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppStore>();
         let mut store = state.0.lock().map_err(error)?;
-        operation(&mut store)
+        let previous = store.db.total_changes();
+        let result = operation(&mut store)?;
+        if store.db.total_changes() != previous {
+            store.mirror_warning = library::refresh(&store, false).err();
+            if let Some(message) = &store.mirror_warning {
+                let _ = app.emit("library-error", message);
+            }
+        }
+        Ok(result)
     })
     .await
     .map_err(error)?
@@ -177,56 +185,15 @@ async fn input_data(path: PathBuf, printable: bool) -> Result<Response> {
     .map_err(error)?
 }
 
-#[tauri::command]
-async fn fetch_json(url: String) -> Result<Response> {
-    const MAX_BYTES: usize = 32 * 1024 * 1024;
-    let url = reqwest::Url::parse(&url).map_err(|_| "请输入有效的 HTTP 或 HTTPS 地址")?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err("请输入不带用户名或密码的 HTTP 或 HTTPS 地址".into());
-    }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|_| "无法初始化 URL 请求")?;
-    let mut response = client
-        .get(url)
-        .header(
-            reqwest::header::ACCEPT,
-            "application/json, text/plain;q=0.9, */*;q=0.1",
-        )
-        .send()
-        .await
-        .map_err(|_| "无法读取 URL，请检查地址与网络连接")?;
-    if !response.status().is_success() {
-        return Err(format!("URL 返回 HTTP {}", response.status().as_u16()));
-    }
-    let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "URL 响应读取中断")? {
-        if chunk.len() > MAX_BYTES - data.len() {
-            return Err("URL 响应超过 32 MB".into());
-        }
-        data.extend_from_slice(&chunk);
-    }
-    Ok(Response::new(data))
-}
-
 fn output_file(store: &Store, output: &Path) -> Result<(tempfile::NamedTempFile, PathBuf)> {
     let parent = output
         .parent()
         .ok_or("保存路径无效")?
         .canonicalize()
         .map_err(error)?;
-    let data = store
-        .path
-        .parent()
-        .ok_or("数据目录无效")?
-        .canonicalize()
-        .map_err(error)?;
+    let data = library::root(store);
     if parent.starts_with(data) {
-        return Err("请选择 Almanac 数据目录以外的位置".into());
+        return Err("请选择 EngDesign 数据目录以外的位置".into());
     }
     Ok((
         tempfile::NamedTempFile::new_in(&parent).map_err(error)?,
@@ -343,6 +310,19 @@ async fn open_data_directory(app: tauri::AppHandle) -> Result<()> {
 }
 
 #[tauri::command]
+async fn git_token_preview(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    remote: String,
+    reveal: bool,
+) -> Result<Option<String>> {
+    if window.label() != "main" {
+        return Err("请在主窗口查看配置".into());
+    }
+    access(app, move |store| git_sync::token_preview(store, &remote, reveal)).await
+}
+
+#[tauri::command]
 async fn configure_git(app: tauri::AppHandle, remote: String, token: String) -> Result<()> {
     access(app, move |store| {
         git_sync::configure(store, &remote, &token)
@@ -352,7 +332,14 @@ async fn configure_git(app: tauri::AppHandle, remote: String, token: String) -> 
 
 #[tauri::command]
 async fn git_sync(app: tauri::AppHandle, restore: bool) -> Result<()> {
-    access(app, move |store| git_sync::synchronize(store, restore)).await
+    access(app, move |store| {
+        git_sync::synchronize(store, restore)?;
+        if restore {
+            library::refresh(store, true)?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -368,6 +355,9 @@ fn default_data_directory(app: &tauri::App) -> Result<PathBuf> {
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let executable = std::env::current_exe().map_err(error)?;
     let directory = data_location::windows_directory(&executable, &system_root)?;
+    if cfg!(debug_assertions) {
+        return Ok(directory.join("development"));
+    }
     let old_db = app
         .path()
         .app_data_dir()
@@ -381,7 +371,7 @@ fn default_data_directory(app: &tauri::App) -> Result<PathBuf> {
 fn show_data_location_error(message: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
     let body: Vec<_> = message.encode_utf16().chain([0]).collect();
-    let title: Vec<_> = "Almanac 数据目录".encode_utf16().chain([0]).collect();
+    let title: Vec<_> = "EngDesign 数据目录".encode_utf16().chain([0]).collect();
     unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -392,12 +382,24 @@ fn show_data_location_error(message: &str) {
     }
 }
 
+#[tauri::command]
+fn development_build() -> bool {
+    cfg!(debug_assertions)
+}
+
 fn main() {
     let app = tauri::Builder::default();
     #[cfg(not(target_os = "windows"))]
     let app = app.menu(menu::chinese);
     app.on_menu_event(|app, event| {
-        if event.id() == "almanac-quit" {
+        if event.id() == "show-about" {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+                let _ = window.emit("show-about", ());
+            }
+        } else if event.id() == "almanac-quit" {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.close();
             }
@@ -425,18 +427,44 @@ fn main() {
                     })?
                 }
                 #[cfg(not(target_os = "windows"))]
-                app.path().app_data_dir()?
+                {
+                    let base = app.path().app_data_dir()?;
+                    if cfg!(debug_assertions) {
+                        base.with_file_name("app.engdesign.development")
+                    } else {
+                        base
+                    }
+                }
             }
         };
+        #[cfg(debug_assertions)]
+        if let Some(window) = app.get_webview_window("main") {
+            app_icon::development_icon(&window)?;
+        }
         app.manage(app_icon::AppIconFile(
             directory.join("custom-app-icon.rgba"),
         ));
-        app.manage(AppStore(Mutex::new(Store::open(
-            directory.join("almanac.sqlite"),
-        )?)));
+        let default = if std::env::var_os("ALMANAC_DATA_DIR").is_some() {
+            directory.join("资料")
+        } else {
+            app.path()
+                .document_dir()?
+                .join("文档")
+                .join(if cfg!(debug_assertions) {
+                    "EngDesign 开发版"
+                } else {
+                    "EngDesign"
+                })
+        };
+        let store = library::start(&directory, default)?;
+        app.manage(library::Location(directory));
+        app.manage(AppStore(Mutex::new(store)));
         Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+        library::data_folder,
+        library::move_library,
+        development_build,
         snapshot,
         get_record,
         search_workspace_records,
@@ -472,16 +500,16 @@ fn main() {
         attachment_data,
         recognize_invoice_image,
         input_data,
-        fetch_json,
         export_file,
         open_data_directory,
         open_external_url,
         configure_git,
+        git_token_preview,
         git_sync,
         system_print
     ])
     .run(tauri::generate_context!())
-    .expect("Almanac 无法启动");
+    .expect("EngDesign 无法启动");
 }
 
 #[cfg(test)]

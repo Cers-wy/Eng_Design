@@ -1,6 +1,10 @@
+import { open } from '@tauri-apps/plugin-dialog';
+import { openModal, dialogButton } from './core/ui.js';
+import { listen } from '@tauri-apps/api/event';
+import { appIconUrl, development } from './branding.js';
 import { call } from './core/api.js';
 import { appearanceIcon } from './appearance-icon.js';
-import { button, esc, field, head, icon, openModal, problemText, say } from './core/ui.js';
+import { button, esc, field, head, icon, problemText, say } from './core/ui.js';
 
 export const modes = [['system', '跟随系统', 'system'], ['light', '浅色', 'sun'], ['dark', '深色', 'moon']];
 export const getMode = preferences => modes.some(([id]) => id === preferences.mode) ? preferences.mode : 'dark';
@@ -9,27 +13,50 @@ const groups = [
   ['all', '全部设置', 'settings'],
   ['appearance', '主题设置', 'sun', '选择默认的明暗外观'],
   ['data', '数据管理', 'database', '本地数据库、同步与恢复'],
-  ['about', '关于 Almanac', 'about', '软件介绍、作者和版本信息'],
+  ['about', '关于 EngDesign', 'about', '版本、构建日期和作者信息'],
 ];
 const version = __ALMANAC_VERSION__;
 const buildTime = __ALMANAC_BUILD_TIME__;
-const localTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(buildTime));
+const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long', timeZone: 'Asia/Shanghai' }).format(new Date(buildTime));
 const line = (label, description, value) => `<div class="setting-line"><div><b>${label}</b>${description ? '<p>'+description+'</p>' : ''}</div><div>${value}</div></div>`;
 
 function aboutDetails() {
-  return line('软件介绍', 'Almanac 是一个本地优先的个人工作台，可统一管理任务、需求和发票，并提供 JSON 格式化等实用工具。', '') +
-    line('作者', '', 'Cers') + line('版本', '', '本地开发版 ' + esc(version)) +
-    line('版本时间', '', `<time datetime="${esc(buildTime)}">${esc(localTime)}</time>`);
+  return `<section class="eng-about">
+    <img src="${esc(appIconUrl)}" width="84" height="84" alt="">
+    <strong>EngDesign</strong>
+    <div>由 Cers 开发<br>版本 ${esc(version)}${development ? '（开发版）' : ''}</div>
+    <time datetime="${esc(buildTime)}">${development ? '构建于' : '发布于'} ${esc(date)}</time>
+    <span>© Cers</span>
+  </section>`;
 }
 
-export const about = () => openModal('关于 Almanac', aboutDetails(), { compact: true });
+// A separate dialog keeps unsaved edits in the shared task drawer intact.
+export function about() {
+  if (document.querySelector('#eng-about-dialog')) return;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'eng-about-dialog';
+  dialog.setAttribute('aria-labelledby', 'eng-about-title');
+  dialog.innerHTML = `<header><b id="eng-about-title">关于 EngDesign</b>
+    <button type="button" aria-label="关闭">×</button></header>${aboutDetails()}`;
+  dialog.querySelector('button').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.addEventListener('keydown', event => event.stopPropagation());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+await listen('show-about', about);
+call('data_folder').then(([,warning]) => { if (warning) say(warning); }).catch(e => say(problemText(e)));
+await listen('library-error', ({payload}) => say('数据库已保存，文件同步未完成。' + payload));
 
 export function settingsWorkspace(store, redraw, onRestore = () => {}) {
   let group = 'all';
   const appIcon = appearanceIcon();
-  void appIcon.load();
+  if (!development) void appIcon.load();
   let gitOperation = { busy: false, message: '', error: false };
   let refreshGitControls = () => {};
+  let hideToken = () => {};
+  window.addEventListener('blur', () => hideToken());
 
   function themeSwitch() {
     const mode = getMode(store.preferences);
@@ -52,11 +79,18 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
 
   function renderGroup() {
     const prefs = store.preferences;
-    if (group === 'appearance') return line('外观模式', '设为默认外观。右上角的切换仅在本次使用时生效。', themeSwitch()) + appIcon.render();
+    if (group === 'appearance') return line('外观模式', '设为默认外观。右上角的切换仅在本次使用时生效。', themeSwitch()) + (development
+      ? line('应用图标', '开发版固定使用橙红色图标。', `<img src="${esc(appIconUrl)}" width="40" height="40" alt="开发版">`)
+      : appIcon.render());
     if (group === 'about') return aboutDetails();
-    if (group === 'data') return line('本地数据库', '打开数据库和恢复前快照所在的文件夹。',
-      button('settings-open-data', '打开本地数据库文件夹', 'folder-open', { quiet: true })) +
-      renderGit(prefs);
+    if (group === 'data') return `<div class="storage-location">
+      <b>保存位置</b>
+      <span data-library-path>正在读取…</span>
+      <div class="storage-actions">
+        ${button('settings-open-data', '打开数据库文件夹', 'folder-open', { quiet: true })}
+        ${button('settings-move-library', '更改保存位置', 'edit', { quiet: true })}
+      </div>
+    </div>` + renderGit(prefs);
 
   }
 
@@ -93,6 +127,11 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
 
   function connect(root) {
     appIcon.connect(root);
+    const path = root.querySelector('[data-library-path]');
+    if (path) call('data_folder').then(([value, warning]) => {
+      path.title = path.textContent = value;
+      if (warning) say(warning);
+    }).catch(e => path.textContent = problemText(e));
     const form = root.querySelector('[data-git-config]');
     if (!form) return;
     const { remote, token } = form.elements;
@@ -102,16 +141,81 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
     const operationStatus = form.querySelector('.git-operation-status');
     const status = form.querySelector('#git-config-status');
     let saving = false;
+    let savedMask = '';
+    let loading = false;
+    let request = 0;
+    const wrapper = document.createElement('div');
+    wrapper.className = 'git-token';
+    token.replaceWith(wrapper);
+    wrapper.append(token);
+    const eye = document.createElement('button');
+    eye.type = 'button';
+    eye.className = 'icon-btn quiet-action';
+    eye.innerHTML = icon('doc-gg-eye');
+    wrapper.append(eye);
+    const matchesRemote = () => savedMask && remote.value.trim() === store.preferences.gitRemote;
+    const hasDraft = () => !token.readOnly && token.value.length > 0;
     const setStatus = (message, error = false) => {
       status.textContent = message;
       status.toggleAttribute('data-error', error);
     };
     const updateActions = () => {
-      const ready = store.preferences.gitRemote && remote.value.trim() === store.preferences.gitRemote && !token.value.trim();
-      submit.disabled = remote.disabled = token.disabled = saving || gitOperation.busy;
+      const ready = matchesRemote() && !hasDraft();
+      token.placeholder = matchesRemote() ? savedMask : '填写访问令牌';
+      const visible = token.type === 'text';
+      eye.dataset.tooltip = visible ? '隐藏令牌' : '预览令牌';
+      eye.setAttribute('aria-label', eye.dataset.tooltip);
+      eye.setAttribute('aria-pressed', String(visible));
+      eye.disabled = loading || saving || gitOperation.busy || (!ready && !hasDraft());
+      submit.disabled = saving || gitOperation.busy || Boolean(ready);
+      remote.disabled = token.disabled = saving || gitOperation.busy;
       for (const command of commands) command.disabled = saving || gitOperation.busy || !ready;
       cloud.setAttribute('aria-busy', String(gitOperation.busy));
     };
+    hideToken = () => {
+      request++;
+      loading = false;
+      if (token.readOnly) token.value = '';
+      token.readOnly = false;
+      if (token.type !== 'password') token.type = 'password';
+      updateActions();
+    };
+    eye.addEventListener('click', async () => {
+      if (token.type === 'text') return hideToken();
+      if (hasDraft()) {
+        token.type = 'text';
+        updateActions();
+        return;
+      }
+      if (!matchesRemote()) return;
+      const ticket = ++request;
+      loading = true;
+      updateActions();
+      try {
+        const value = await call('git_token_preview', { remote: store.preferences.gitRemote, reveal: true });
+        if (ticket !== request || !form.isConnected) return;
+        if (!value) {
+          savedMask = '';
+          setStatus('请重新填写访问令牌', true);
+          return;
+        }
+        token.readOnly = true;
+        token.type = 'text';
+        token.value = value;
+      } catch (error) {
+        if (ticket === request) setStatus(problemText(error), true);
+      } finally {
+        if (ticket === request) { loading = false; updateActions(); }
+      }
+    });
+    if (store.preferences.gitRemote) {
+      const configured = store.preferences.gitRemote;
+      call('git_token_preview', { remote: configured, reveal: false }).then(mask => {
+        if (!form.isConnected || configured !== store.preferences.gitRemote || saving) return;
+        savedMask = mask || '';
+        updateActions();
+      }).catch(error => setStatus(problemText(error), true));
+    }
     refreshGitControls = () => {
       if (!form.isConnected) return;
       updateActions();
@@ -125,6 +229,7 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
     };
 
     form.addEventListener('input', event => {
+      if (event.target === remote || loading) hideToken();
       event.target.removeAttribute('aria-invalid');
       if (!gitOperation.busy) {
         gitOperation = { busy: false, message: '', error: false };
@@ -135,7 +240,7 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
     });
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      if (saving || gitOperation.busy) return;
+      if (saving || gitOperation.busy || submit.disabled) return;
       let url;
       try { url = new URL(remote.value.trim()); } catch {}
       if (url?.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
@@ -146,6 +251,7 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
         invalid(token, '请输入 Git 访问令牌');
         return;
       }
+      hideToken();
       saving = true;
       form.setAttribute('aria-busy', 'true');
       setStatus('正在保存配置…');
@@ -153,6 +259,7 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
       try {
         await call('configure_git', { remote: url.href, token: token.value.trim() });
         token.value = '';
+        savedMask = '********';
         setStatus('');
         await store.loadIfActive('settings');
         say('已保存仓库配置');
@@ -190,6 +297,7 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
         if (active) item.setAttribute('aria-current', 'page');
         else item.removeAttribute('aria-current');
       }
+      hideToken();
       content.dataset.settingsGroup = group;
       content.innerHTML = head(label) + (group === 'all' ? renderIndex() : `<div class="panel">${renderGroup()}</div>`);
       mountedRemote = remote;
@@ -199,6 +307,10 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
 
   return {
     mount, refreshThemeSwitch,
+    unmount() {
+      hideToken();
+      hideToken = refreshGitControls = () => {};
+    },
     async action(key, value, origin, { refresh = true } = {}) {
       if (key === 'settings-group' && groups.some(([id]) => id === value)) {
         if (group === value) return;
@@ -214,9 +326,25 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
       else if (key === 'settings-icon-choose') appIcon.choose(origin);
       else if (key === 'settings-icon-default') await appIcon.reset();
       else if (key === 'settings-mode' && modes.some(([id]) => id === value)) await store.preference('mode', value, { refresh });
+      else if (key === 'settings-move-library') {
+        const folder = await open({ directory: true, multiple: false, title: '选择空文件夹存放 EngDesign 资料' });
+        if (!folder) return;
+        openModal('更改保存位置', `<p>将数据库、附件、文档和原型迁移到以下文件夹。校验成功后立即切换，旧目录保留为备份。</p>
+          <p style="overflow-wrap:anywhere">${esc(folder)}</p>`, {
+          compact: true, origin, actions: dialogButton('submit-modal', '确认迁移', {primary: true}),
+          async onSubmit(form, close) {
+            const next = await call('move_library', {folder});
+            const label = document.querySelector('[data-library-path]');
+            if (label) label.title = label.textContent = next;
+            close();
+            say('资料已迁移，保存位置已更新');
+          },
+        });
+      }
       else if (key === 'settings-open-data') await call('open_data_directory');
       else if (key === 'settings-sync' || key === 'settings-cloud-restore') {
         if (!store.preferences.gitRemote || origin?.disabled || gitOperation.busy) return;
+        hideToken();
         const restore = key === 'settings-cloud-restore';
         const label = restore ? '恢复' : '同步';
         gitOperation = { busy: true, message: `正在${label}数据和附件…`, error: false };

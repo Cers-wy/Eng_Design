@@ -35,6 +35,8 @@ const SCHEMA: &str = "
 pub struct Store {
     pub db: Connection,
     pub path: PathBuf,
+    pub config_dir: PathBuf,
+    pub mirror_warning: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -244,7 +246,7 @@ impl Store {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(error)?;
         if version > 1 {
-            return Err("数据库来自更高版本的 Almanac".into());
+            return Err("数据库来自更高版本的 EngDesign".into());
         }
         if version == 0 {
             let tx = db.transaction().map_err(error)?;
@@ -286,7 +288,13 @@ impl Store {
             tx.commit().map_err(error)?;
         }
         crate::documents::ensure_tables(&db)?;
-        Ok(Self { db, path })
+        crate::library::schema(&db)?;
+        Ok(Self {
+            db,
+            config_dir: path.parent().unwrap().to_owned(),
+            path,
+            mirror_warning: None,
+        })
     }
 
     pub fn preference(&self, key: &str) -> Result<Option<Value>> {
@@ -316,7 +324,9 @@ impl Store {
             let mut parts = rest.split(':');
             match (parts.next(), parts.next(), parts.next()) {
                 (Some(start), Some(end), None)
-                    if start.len() == 10 && end.len() == 10 && start <= end
+                    if start.len() == 10
+                        && end.len() == 10
+                        && start <= end
                         && start.bytes().all(|b| b.is_ascii_digit() || b == b'-')
                         && end.bytes().all(|b| b.is_ascii_digit() || b == b'-') =>
                 {
@@ -330,7 +340,9 @@ impl Store {
         let kinds: &[&str] = match base_scope {
             "home" | "settings" | "tools" => &[],
             "tasks" => &["task", "project", "status", "category"],
-            "task-calendar" | "requirements" => &["task", "requirement", "project", "status", "category"],
+            "task-calendar" | "requirements" => {
+                &["task", "requirement", "project", "status", "category"]
+            }
             "req-pool" => &["requirement", "project", "status", "category"],
             "invoices" => &["invoice"],
             "documents" => &["project"],
@@ -349,28 +361,36 @@ impl Store {
             data["overview"] = self.workspace_overview(&data["preferences"])?;
         } else if base_scope == "tasks" {
             // A task may show a link to its source; read just the linked identities, not the demand module.
-            let mut stmt = self.db.prepare("SELECT r.id,
+            let mut stmt = self
+                .db
+                .prepare(
+                    "SELECT r.id,
                 coalesce(json_extract(r.payload,'$.title'),'未命名'),
                 coalesce(json_extract(r.payload,'$.project'),''),
                 coalesce(json_extract(r.payload,'$.version'),'')
                 FROM records r JOIN
                 (SELECT DISTINCT source FROM records WHERE kind='task' AND source IS NOT NULL) t
-                ON t.source=r.id WHERE r.kind='requirement'").map_err(error)?;
+                ON t.source=r.id WHERE r.kind='requirement'",
+                )
+                .map_err(error)?;
             let rows = stmt.query_map([], |r| Ok(json!({"kind":"requirement","id":r.get::<_,String>(0)?,
                 "fields":{"title":r.get::<_,String>(1)?,"project":r.get::<_,String>(2)?,"version":r.get::<_,String>(3)?}}))).map_err(error)?;
-            data["relatedSources"] = Value::Array(rows.collect::<rusqlite::Result<_>>().map_err(error)?);
+            data["relatedSources"] =
+                Value::Array(rows.collect::<rusqlite::Result<_>>().map_err(error)?);
         }
         Ok(data)
     }
 
     pub fn workspace_record(&self, id: &str) -> Result<Value> {
-        let (kind, fields, source) = contents(&self.db,id)?;
+        let (kind, fields, source) = contents(&self.db, id)?;
         Ok(json!({"id":id,"kind":kind,"fields":fields,"source":source,"files":files(&self.db,id)?}))
     }
 
     pub fn search_workspace_records(&self, query: &str) -> Result<Vec<Value>> {
         let query = query.trim();
-        if query.is_empty() { return Ok(Vec::new()); }
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
         let query: String = query.chars().take(100).collect();
         let mut stmt = self.db.prepare("SELECT id,kind,coalesce(json_extract(payload,'$.title'),'未命名'),
             coalesce(json_extract(payload,'$.project'),''),coalesce(json_extract(payload,'$.version'),'')
@@ -415,43 +435,97 @@ impl Store {
         let mut preview = self.db.prepare("SELECT id,coalesce(json_extract(payload,'$.title'),'未命名'),
             coalesce(json_extract(payload,'$.origin'),'未填写'),coalesce(json_extract(payload,'$.priority'),'')
             FROM records WHERE kind='requirement' AND coalesce(json_extract(payload,'$.version'),'')='' ORDER BY rowid LIMIT 3").map_err(error)?;
-        let recent_pool: Vec<Value> = preview.query_map([], |row| {
-            let priority: String = row.get(3)?;
-            let priority = match priority.as_str() { "urgent" => "紧急", "high" => "高", "low" => "低", _ => "中" };
-            Ok(json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,
-                "source":row.get::<_,String>(2)?,"priority":priority}))
-        }).map_err(error)?.collect::<rusqlite::Result<_>>().map_err(error)?;
-        let mut iterations = HashMap::<(String,String),bool>::new();
-        for plan in preferences["projectIterationPlans"].as_array().into_iter().flatten() {
-            if let Some(version) = plan["version"].as_str().filter(|value| !value.trim().is_empty()) {
-                iterations.insert((text(plan,"project").into(),version.into()),text(plan,"stage")=="release");
+        let recent_pool: Vec<Value> = preview
+            .query_map([], |row| {
+                let priority: String = row.get(3)?;
+                let priority = match priority.as_str() {
+                    "urgent" => "紧急",
+                    "high" => "高",
+                    "low" => "低",
+                    _ => "中",
+                };
+                Ok(
+                    json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,
+                "source":row.get::<_,String>(2)?,"priority":priority}),
+                )
+            })
+            .map_err(error)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(error)?;
+        let mut iterations = HashMap::<(String, String), bool>::new();
+        for plan in preferences["projectIterationPlans"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if let Some(version) = plan["version"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+            {
+                iterations.insert(
+                    (text(plan, "project").into(), version.into()),
+                    text(plan, "stage") == "release",
+                );
             }
         }
         let mut groups = self.db.prepare("SELECT DISTINCT coalesce(json_extract(payload,'$.project'),''),json_extract(payload,'$.version')
             FROM records WHERE kind='requirement' AND coalesce(json_extract(payload,'$.version'),'')<>''").map_err(error)?;
-        let rows = groups.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(error)?;
-        for row in rows { iterations.entry(row.map_err(error)?).or_insert(false); }
-        let date: String = self.db.query_row("SELECT date('now','localtime')", [], |r| r.get(0)).map_err(error)?;
+        let rows = groups
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(error)?;
+        for row in rows {
+            iterations.entry(row.map_err(error)?).or_insert(false);
+        }
+        let date: String = self
+            .db
+            .query_row("SELECT date('now','localtime')", [], |r| r.get(0))
+            .map_err(error)?;
         let now = NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(error)?;
         let first = now.with_day(1).unwrap_or(now);
-        let since = first.checked_sub_months(chrono::Months::new(2)).unwrap_or(first);
+        let since = first
+            .checked_sub_months(chrono::Months::new(2))
+            .unwrap_or(first);
         let month_start = since.format("%Y-%m").to_string();
         let month_end = now.format("%Y-%m").to_string();
         let mut totals = self.db.prepare("SELECT kind, ym, count(*) FROM (
             SELECT kind, substr(coalesce(nullif(json_extract(payload,'$.date'),''),
                 nullif(json_extract(payload,'$.start'),''), json_extract(payload,'$.end')),1,7) ym
             FROM records WHERE kind IN ('task','requirement','invoice')) WHERE ym BETWEEN ?1 AND ?2 GROUP BY kind,ym").map_err(error)?;
-        let totals_rows = totals.query_map([month_start, month_end], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?))).map_err(error)?;
-        let mut monthly: HashMap<String,HashMap<String,i64>> = HashMap::new();
-        for row in totals_rows { let (kind,month,count)=row.map_err(error)?; monthly.entry(kind).or_default().insert(month,count); }
+        let totals_rows = totals
+            .query_map([month_start, month_end], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(error)?;
+        let mut monthly: HashMap<String, HashMap<String, i64>> = HashMap::new();
+        for row in totals_rows {
+            let (kind, month, count) = row.map_err(error)?;
+            monthly.entry(kind).or_default().insert(month, count);
+        }
         let mut names = self.db.prepare("SELECT DISTINCT coalesce(json_extract(payload,'$.owner'),''),
             coalesce(json_extract(payload,'$.proposer'),''),coalesce(json_extract(payload,'$.participants'),'')
             FROM records WHERE kind IN ('task','requirement')").map_err(error)?;
-        let name_rows=names.query_map([],|r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).map_err(error)?;
+        let name_rows = names
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(error)?;
         let mut people = HashSet::new();
         for row in name_rows {
-            let (owner,proposer,participants)=row.map_err(error)?;
-            for name in [owner.as_str(),proposer.as_str()].into_iter().chain(participants.split([',','，','、'])).map(str::trim).filter(|s|!s.is_empty()) {
+            let (owner, proposer, participants) = row.map_err(error)?;
+            for name in [owner.as_str(), proposer.as_str()]
+                .into_iter()
+                .chain(participants.split([',', '，', '、']))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 people.insert(name.to_owned());
             }
         }
@@ -539,9 +613,19 @@ impl Store {
         let mut metadata = HashMap::<String, Vec<FileInfo>>::new();
         if !files_sql.is_empty() {
             let mut statement = self.db.prepare_cached(files_sql).map_err(error)?;
-            let files = statement.query_map(rusqlite::params_from_iter(sql_args.iter()), |r| {
-                Ok((r.get::<_, String>(0)?, FileInfo { id: r.get(1)?, name: r.get(2)?, original: r.get(3)?, size: r.get(4)? }))
-            }).map_err(error)?;
+            let files = statement
+                .query_map(rusqlite::params_from_iter(sql_args.iter()), |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        FileInfo {
+                            id: r.get(1)?,
+                            name: r.get(2)?,
+                            original: r.get(3)?,
+                            size: r.get(4)?,
+                        },
+                    ))
+                })
+                .map_err(error)?;
             for row in files {
                 let (owner, info) = row.map_err(error)?;
                 metadata.entry(owner).or_default().push(info);
@@ -578,8 +662,14 @@ impl Store {
                 ("id".to_owned(), Value::String(id)),
                 ("kind".to_owned(), Value::String(kind)),
                 ("fields".to_owned(), fields),
-                ("source".to_owned(), source.map_or(Value::Null, Value::String)),
-                ("files".to_owned(), serde_json::to_value(attached).map_err(error)?),
+                (
+                    "source".to_owned(),
+                    source.map_or(Value::Null, Value::String),
+                ),
+                (
+                    "files".to_owned(),
+                    serde_json::to_value(attached).map_err(error)?,
+                ),
             ])));
         }
         let mut query = self
@@ -1026,7 +1116,7 @@ pub fn restore_snapshot(store: &mut Store, source: &Path) -> Result<()> {
         .pragma_query_value(None, "integrity_check", |row| row.get(0))
         .map_err(error)?;
     if application_id != 1095519553 || version != 1 || check != "ok" {
-        return Err("备份不是当前版本的 Almanac 数据库，或文件已损坏".into());
+        return Err("备份不是当前版本的 EngDesign 数据库，或文件已损坏".into());
     }
     for table in ["records", "files", "preferences"] {
         let kind: String = incoming
@@ -1047,5 +1137,6 @@ pub fn restore_snapshot(store: &mut Store, source: &Path) -> Result<()> {
         .run_to_completion(64, std::time::Duration::from_millis(10), None)
         .map_err(error)?;
     drop(backup);
-    crate::documents::ensure_tables(&store.db)
+    crate::documents::ensure_tables(&store.db)?;
+    crate::library::schema(&store.db)
 }

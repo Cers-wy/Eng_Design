@@ -558,6 +558,8 @@ export function workWorkspace(store, redraw, navigate) {
     render, open, capture, connect, closeInspector, changeProperty, definitions, taskStatuses,
     clearBoardItems() { boardItems.clear(); },
     calendarRange(page = 'task') { return calendars[page]?.visibleRange(); },
+    taskStatuses, selectedColumnIds,
+    setTaskColumns: columns => saveBoard(config => ({ ...config, columns }), { refresh: false }),
     configureColumns, columnWidths, renderCard: card, renderBoard: board, renderCalendar(page, items) { return calendars[page].render(items); },
     calendarAction(page, key, value, origin) { return calendars[page].action(key, value, origin); },
     createTask(origin) { editWork(store, { kind: 'task', origin, onOpen: open }); },

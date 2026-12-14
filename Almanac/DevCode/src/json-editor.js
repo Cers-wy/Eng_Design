@@ -25,7 +25,7 @@ export function createJsonEditor({ host, isMac, formatEditor, onChange, saved })
         'Fold line': '折叠代码块', 'Unfold line': '展开代码块', 'folded code': '已折叠的代码块',
         unfold: '展开代码块', 'Folded lines': '已折叠行', 'Unfolded lines': '已展开行', to: '至',
       }),
-      placeholder('粘贴 JSON，或导入文件'),
+      placeholder('在此输入或粘贴 JSON'),
       EditorView.contentAttributes.of({ 'aria-label': 'JSON 编辑器', 'aria-describedby': 'json-status', spellcheck: 'false' }),
       keymap.of([
         { key: isMac ? 'Cmd-Enter' : 'Ctrl-Enter', preventDefault: true, run: () => { formatEditor(); return true; } },

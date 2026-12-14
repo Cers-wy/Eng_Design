@@ -56,6 +56,7 @@ pub fn migrate_legacy(legacy: &Path, destination: &Path) -> Result<()> {
     }
 }
 
+#[cfg(any(test, target_os = "windows"))]
 fn permitted_drive(drive: u8, system_drive: u8) -> bool {
     drive.is_ascii_alphabetic()
         && !drive.eq_ignore_ascii_case(&b'C')
@@ -78,7 +79,7 @@ pub fn windows_directory(executable: &Path, system_root: &Path) -> Result<std::p
     let same_drive_allowed = |path: &Path| {
         drive_letter(path)
         .filter(|&d| permitted_drive(d, system_drive))
-        .ok_or("请把 Almanac 安装或解压到非 C 盘、非系统盘的可写本地文件夹。数据库和附件不会写入系统盘。")
+        .ok_or("请把 EngDesign 安装或解压到非 C 盘、非系统盘的可写本地文件夹。数据库和附件不会写入系统盘。")
     };
     let executable = executable.canonicalize().map_err(error)?;
     let program = executable.parent().ok_or("软件目录无效")?;

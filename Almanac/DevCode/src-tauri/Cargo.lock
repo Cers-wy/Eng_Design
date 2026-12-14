@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "almanac-desktop"
-version = "3.0.4"
+version = "3.0.5"
 dependencies = [
  "base64 0.22.1",
  "cc",
@@ -45,6 +45,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

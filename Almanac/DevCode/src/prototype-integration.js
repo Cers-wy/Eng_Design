@@ -31,7 +31,7 @@ const defaultGanttGroup = { task: 'project', req: 'version' };
 const ganttChoices = type => [['', '不分组'], ['status', '按状态'], ['project', '按项目'],
   type === 'task' ? ['category', '按分类'] : ['version', '按迭代']];
 const savedFilters = { 'req-pool': 'reqPoolFilters', tasks: 'taskFilters', requirements: 'iterationPlanFilters', invoices: 'invoiceFilters' };
-const toolPages = [['prototypes', '原型', 'folder-open'], ['documents', '文档', 'file'], ['basic', '基础设置', 'basic-settings'],
+const toolPages = [['prototypes', '原型', 'prototype-layout'], ['documents', '文档', 'document-book'], ['basic', '基础设置', 'basic-settings'],
   ['tools', '拓展工具', 'tools'], ['settings', '设置', 'settings']];
 const labelId = id => String(id).slice(0, 8);
 const taskBoardReuseMs = 20_000;
@@ -182,14 +182,14 @@ export function bindAlmanac(ui) {
 
   for (const [key, title, glyph] of toolPages) {
     icons[glyph] = icon(glyph, 'ico');
-    modules[key] = { title, subtitle: 'Almanac', icon: glyph, createLabel: key === 'basic' ? '新增基础资料' : '快速新建',
+    modules[key] = { title, icon: glyph, createLabel: key === 'basic' ? '新增基础资料' : '快速新建',
       views: [{ id: 'overview', label: title, icon: glyph }] };
   }
   icons.calendar ||= icon('calendar', 'ico');
   icons.cards = icon('cards', 'ico');
   modules.tasks.views.push({ id: 'calendar', label: '日历视图', icon: 'calendar' });
   modules['req-pool'].views.push({ id: 'cards', label: '卡片视图', icon: 'cards' });
-  Object.assign(modules.requirements, { title:'迭代', subtitle:'按项目和版本管理交付阶段', createLabel:'新建迭代',
+  Object.assign(modules.requirements, { title:'迭代', createLabel:'新建迭代',
     views:[{id:'board',label:'看板视图',icon:'board'},{id:'list',label:'列表视图',icon:'list'}] });
   for (const key of ['req-pool','requirements']) {
     const nav=Array.from(els.sidebarNav.querySelectorAll('[data-nav]')).find(item=>item.dataset.nav===key);
@@ -374,6 +374,7 @@ export function bindAlmanac(ui) {
     const pageChanged = previousPage !== state.activeNav;
     if (defaultOrigin && !defaultOrigin.isConnected) defaultOrigin = undefined;
     if (pageChanged && previousPage === 'documents') documents?.unmountToolbar();
+    if (pageChanged && previousPage === 'settings') settings.unmount();
     if (pageChanged && previousPage === 'prototypes') prototypes?.unmount();
     if (pageChanged && (previousPage === 'requirements' || (previousPage === 'tasks' && !cachedTaskBoard))) work.clearBoardItems();
     if (pageChanged) {
@@ -438,6 +439,8 @@ export function bindAlmanac(ui) {
   function renderExtra() {
     const { activeNav: page, activeView: view } = state;
     const canvas = els.mainCanvas;
+    locationLeft.querySelector('#json-title')?.remove();
+    locationRight.querySelector('.json-toolbar')?.remove();
     if (page !== 'documents') pendingIterationDocument = undefined;
     canvas.classList.remove('almanac-view');
     canvas.classList.toggle('json-canvas', ready && page === 'tools');
@@ -500,6 +503,11 @@ export function bindAlmanac(ui) {
         const focused = canvas.contains(document.activeElement) && document.activeElement.matches('.cm-content');
         canvas.innerHTML = tools.render();
         tools.connect(canvas, focused);
+        const toolbar = canvas.querySelector('.json-toolbar');
+        if (toolbar) {
+          locationLeft.append(toolbar.querySelector('#json-title'));
+          themeToggle.before(toolbar);
+        }
       } else if (page === 'settings') settings.mount(canvas);
       else canvas.innerHTML = `<div class="slot-page settings-page-shell">${basic.render()}</div>`;
       return true;
@@ -635,6 +643,40 @@ export function bindAlmanac(ui) {
         ? action(`almanac-convert:${id}`, linkedTask?'查看关联任务':'转为任务', 'arrow') : '') +
       action(`almanac-delete:${id}`, '删除记录', 'trash');
     header.insertAdjacentHTML('afterbegin', markup);
+    const props = els.detailDrawer.querySelector('.work-detail-body .drawer-props');
+    if (props) {
+      const f = selected.fields;
+      const summary = document.createElement('dl');
+      summary.className = 'work-detail-grid';
+      for (const [label, value, selector] of [
+        ['项目', nameOf(store, f.project)], ['优先级', '', '[data-edit$="-priority"]'],
+        ['分类', nameOf(store, f.category)], ['状态', '', '[data-edit$="-status"], [data-edit="req-stage"]'],
+        ['开始日期', f.start], ['结束日期', f.end],
+      ]) {
+        const pair = document.createElement('div');
+        pair.innerHTML = `<dt>${label}</dt><dd>${esc(value || '—')}</dd>`;
+        const chip = selector && props.querySelector(selector);
+        if (chip) {
+          const cell = chip.parentElement;
+          pair.lastChild.replaceChildren(chip);
+          cell.previousElementSibling.remove();
+          cell.remove();
+        }
+        summary.append(pair);
+      }
+      for (const term of props.querySelectorAll('dt')) {
+        if (term.textContent === '排期范围') { term.nextElementSibling.remove(); term.remove(); }
+      }
+      els.detailDrawer.querySelector('.drawer-title').after(summary);
+      const attachments = selected.files?.map(file => esc(file.name)).join('、') || '—';
+      props.insertAdjacentHTML('afterbegin', `<dt>附件</dt><dd>${attachments}</dd>`);
+      if (f.version && selected.kind === 'requirement') {
+        props.insertAdjacentHTML('beforeend', `<dt>提出人</dt><dd>${esc(f.proposer||'—')}</dd><dt>来源</dt><dd>${esc(f.origin||'—')}</dd>`);
+      }
+      const names = ids => ids.map(key => nameOf(store,key) || key).join('、') || '—';
+      const next = store.all(selected.kind).filter(item => item.fields.dependencies?.includes(id)).map(item => item.id);
+      props.insertAdjacentHTML('beforeend', `<dt>前置依赖</dt><dd>${esc(names(f.dependencies || []))}</dd><dt>后置依赖</dt><dd>${esc(names(next))}</dd>`);
+    }
     const related = selected.kind === 'task' ? store.get(selected.source) : undefined;
     const sourceSlot = els.detailDrawer.querySelector('[data-work-source]');
     if (sourceSlot && related?.kind==='requirement') {
@@ -889,12 +931,7 @@ export function bindAlmanac(ui) {
       els.btnCreate.setAttribute('aria-label', label);
       els.btnCreate.dataset.tooltip = label + ' (C)';
     }
-    const hasViewSettings = page === 'tasks';
-    els.btnDisplay.hidden = !hasViewSettings;
-    els.btnDisplay.setAttribute('aria-haspopup', 'dialog');
-    const settingsLabel = '显示看板列';
-    els.btnDisplay.setAttribute('aria-label', settingsLabel);
-    els.btnDisplay.dataset.tooltip = settingsLabel;
+    els.btnDisplay.hidden = true;
     ganttOptionsButton.hidden = page !== 'tasks';
     els.btnDisplay.disabled = !ready || view !== 'board';
     ganttOptionsButton.disabled = !ready || view !== 'gantt';
@@ -908,7 +945,6 @@ export function bindAlmanac(ui) {
     if (ready && view === 'calendar' && pages[page]) work.connect(canvas, { inspector: false, calendarOnly: true });
     const timelineView = canvas.querySelector('.gantt-scroller');
     if (ready && timelineView) bindTimeline(timelineView);
-    pagePane();
     for (const element of canvas.querySelectorAll('[data-select] .issue-id')) {
       const [, id] = element.closest('[data-select]').dataset.select.split(':');
       if (element.textContent === id) { element.textContent = labelId(id); element.title = id; }
@@ -1099,7 +1135,17 @@ export function bindAlmanac(ui) {
       const sections = { dateMin: '开票日期', dateMax: '开票日期', minimum: '发票金额', maximum: '发票金额' };
       const definitions = filterDefinitions(page).filter(definition => definition.key !== 'title')
         .map(definition => ({ ...definition, section: sections[definition.key] }));
-      openFilter(trigger, '更多筛选', definitions, activeFilters(page, definitions), value => {
+      const current = activeFilters(page, definitions);
+      const board = page === 'tasks' && state.activeView === 'board';
+      if (board) {
+        definitions.push({ key: 'visibleColumns', label: '看板列', multiple: true, choices: work.taskStatuses(), emptyLabel: '不显示任何列' });
+        current.visibleColumns = work.selectedColumnIds('task');
+      }
+      openFilter(trigger, '更多筛选', definitions, current, ({ visibleColumns = [], ...value }) => {
+        if (board) run(async () => {
+          await work.setTaskColumns(visibleColumns);
+          if (state.activeNav === page) renderAll();
+        });
         resetListPages(page);
         if (page === 'requirements') iterations.clearLocation();
         saveFilters(page, () => {
@@ -1186,10 +1232,7 @@ export function bindAlmanac(ui) {
       return true;
     }
     if (key === 'display-menu' || key === 'work-columns') {
-      if (!els.btnDisplay.hidden && !els.btnDisplay.disabled) {
-        const type = pages[state.activeNav];
-        work.configureColumns(type, type === 'req' ? statuses(type) : undefined, trigger);
-      }
+      if (state.activeNav === 'tasks') showFilter(els.btnFilter);
       return true;
     }
     if (key === 'almanac-gantt-options') {
@@ -1305,7 +1348,7 @@ export function bindAlmanac(ui) {
       { label: '前往：任务日历', hint: '日历', run: () => go('tasks', 'calendar') },
       { label: '前往：迭代', hint: '版本', run: () => go('requirements') },
       { label: '发票合并打印与导出 PDF', hint: '财务', run: () => navigateTo('invoices',true,undefined,()=>run(() => invoices.action('invoice-print'))) },
-      { label: '关于 Almanac', hint: '帮助', run: about },
+      { label: '关于 EngDesign', hint: '帮助', run: about },
     ];
   }
 
@@ -1365,7 +1408,7 @@ export function bindAlmanac(ui) {
   }, true);
   void Promise.resolve().then(() => load());
   return {
-    beforeRender, afterRender, renderExtra, timeline, groupTimeline, virtualizeTimeline, summary, handle, create, assign, editProperty, commands, searchCommands,
+    pagePane, beforeRender, afterRender, renderExtra, timeline, groupTimeline, virtualizeTimeline, summary, handle, create, assign, editProperty, commands, searchCommands,
     pageRows, updateInvoiceView, preferredView,
     isReady: () => ready,
     overview: () => store.overview,

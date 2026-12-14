@@ -90,7 +90,7 @@
   --vivid-amber: #f6a931;
   --vivid-rose: #f86b9e;
   --color-card-strength: 28%;
-  --color-header-strength: 20%;
+  --color-header-strength: 10%;
 
 
   /* 布局尺寸 */
@@ -404,47 +404,6 @@ kbd {
   padding: 4px 8px 8px;
 }
 
-.sidebar-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  margin-bottom: 8px;
-}
-
-.sidebar-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 4px 6px 4px 2px;
-  font-weight: 600;
-  color: var(--text-bright);
-}
-
-.brand-logo {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  background: #262629;
-  color: #e6e6ea;
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-
-.brand-logo .ico {
-  width: 14px;
-  height: 14px;
-}
-
-.brand-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--font-size-ui);
-}
-
 .chev {
   width: 12px;
   height: 12px;
@@ -547,14 +506,12 @@ kbd {
 }
 
 /* 折叠状态样式 */
-.app-shell.sidebar-collapsed .brand-name,
 .app-shell.sidebar-collapsed .nav-label,
 .app-shell.sidebar-collapsed .unread-dot,
 .app-shell.sidebar-collapsed .nav-group-title {
   display: none;
 }
 
-.app-shell.sidebar-collapsed .sidebar-header,
 .app-shell.sidebar-collapsed .nav-item,
 .app-shell.sidebar-collapsed .nav-group > summary {
   justify-content: center;
@@ -648,13 +605,6 @@ kbd {
   text-overflow: ellipsis;
 }
 
-.location-subtitle {
-  font-size: var(--font-size-small);
-  color: var(--text-quiet);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 .view-tab {
   height: 26px;
@@ -2144,7 +2094,6 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
     display: none;
   }
   .location-bar { gap: 6px; padding-inline: 8px; }
-  .location-subtitle { display: none; }
   .issue-row {
     grid-template-columns: 18px minmax(0, 1fr);
   }
@@ -2214,7 +2163,7 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
   --vivid-amber: #f8ab3a;
   --vivid-rose: #f5689e;
   --color-card-strength: 24%;
-  --color-header-strength: 19%;
+  --color-header-strength: 9%;
 
 }
 .almanac-light :is(.panel-card, .kpi-card, .board-col, .board-card, .progress-chart, .inline-chip) {
@@ -2293,18 +2242,15 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
 #app {
   --shell-rail: var(--sidebar-width);
   background:
-    radial-gradient(ellipse min(68vw, 960px) 152px at 7% 0,
+    radial-gradient(ellipse 86% 68% at 8% -8%,
       color-mix(in srgb, var(--module-vivid) var(--color-header-strength), transparent),
       transparent 100%),
-    radial-gradient(ellipse calc(var(--shell-rail) + 148px) 320px at 0 64px,
-      color-mix(in srgb, var(--vivid-violet) 9%, transparent),
-      transparent 100%),
-    linear-gradient(to right,
-      var(--bg-canvas) max(0px, calc(var(--shell-rail) - 44px)),
-      var(--bg-surface) calc(var(--shell-rail) + 44px));
+    linear-gradient(112deg, var(--bg-canvas), var(--bg-surface) 52%);
 }
 #app.sidebar-collapsed { --shell-rail: var(--sidebar-collapsed); }
-#app .work-frame { background: transparent; }
+#app :is(.shell-topbar, .sidebar, .work-frame, .location-bar, .workspace-body, .main-canvas) {
+  background: transparent;
+}
 #app .location-bar { border-bottom-color: transparent; }
 #app #location-icon { color: var(--module-tone); }
 #app :is(.sidebar-nav, .sidebar-settings) .nav-item > .ico { color: var(--module-tone); }

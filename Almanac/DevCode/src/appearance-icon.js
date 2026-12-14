@@ -67,16 +67,6 @@ export function appearanceIcon() {
   }
 
   function paint() {
-    const brand = document.querySelector('.sidebar-brand .brand-logo');
-    if (brand) {
-      let image = brand.querySelector('img');
-      if (!image) {
-        image = document.createElement('img');
-        image.alt = '';
-        brand.replaceChildren(image);
-      }
-      if (image.getAttribute('src') !== shown) image.src = shown;
-    }
     const root = document.querySelector('[data-icon-settings]');
     if (!root) return;
     root.querySelector('.appearance-icon-controls').setAttribute('aria-busy', String(busy));

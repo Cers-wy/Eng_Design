@@ -55,11 +55,11 @@ const ICONS = (() => {
 
 const MODULES = {
   home: {
-    title: '主页', subtitle: '工作台总览与待办提醒', icon: 'home', createLabel: '快速新建',
+    title: '主页', icon: 'home', createLabel: '快速新建',
     views: [{ id: 'overview', label: '工作台视图', icon: 'home' }],
   },
   tasks: {
-    title: '任务', subtitle: '执行追踪与排期', icon: 'tasks', createLabel: '新建任务',
+    title: '任务', icon: 'tasks', createLabel: '新建任务',
     views: [
       { id: 'board', label: '看板视图', icon: 'board' },
       { id: 'list', label: '列表视图', icon: 'list' },
@@ -67,14 +67,14 @@ const MODULES = {
     ],
   },
   'req-pool': {
-    title: '需求', subtitle: '收集、评估并筛选原始需求', icon: 'pool', createLabel: '录入需求',
+    title: '需求', icon: 'pool', createLabel: '录入需求',
     views: [
       { id: 'list', label: '全部需求', icon: 'list' },
       { id: 'source', label: '按来源分组', icon: 'group' },
     ],
   },
   requirements: {
-    title: '需求', subtitle: '已立项需求的全周期推进', icon: 'req', createLabel: '新建需求',
+    title: '需求', icon: 'req', createLabel: '新建需求',
     views: [
       { id: 'board', label: '阶段看板', icon: 'board' },
       { id: 'list', label: '列表视图', icon: 'list' },
@@ -82,7 +82,7 @@ const MODULES = {
     ],
   },
   invoices: {
-    title: '发票', subtitle: '开票、审核与票据台账', icon: 'invoice', createLabel: '新增发票',
+    title: '发票', icon: 'invoice', createLabel: '新增发票',
     views: [
       { id: 'all', label: '全部发票', icon: 'list' },
       { id: 'out', label: '销项发票', icon: 'arrowOut' },
@@ -163,7 +163,6 @@ const els = {
   sidebarNav: document.getElementById('sidebar-nav'),
   locationIcon: document.getElementById('location-icon'),
   locationTitle: document.getElementById('location-title'),
-  locationSubtitle: document.getElementById('location-subtitle'),
   btnCreate: document.getElementById('btn-primary-create'),
   btnInspector: document.getElementById('btn-inspector'),
   btnFilter: document.getElementById('btn-filter'),
@@ -399,7 +398,6 @@ function renderHeaderState() {
     }
     els.locationIcon.replaceChildren(...cached.icon);
     els.locationTitle.textContent = mod.title;
-    els.locationSubtitle.textContent = mod.subtitle;
     els.viewTabs.hidden = mod.views.length < 2;
     els.viewTabs.replaceChildren(...cached.tabs);
     headerModule = mod;
@@ -1173,6 +1171,7 @@ function renderDetailDrawer(origin) {
     <div class="drawer-body${['task', 'req', 'pool'].includes(sel.type) ? ' work-detail-body' : ''}">${bodyHtml}</div>
   `;
   els.detailDrawer.hidden = false;
+  integration?.pagePane();
   if (calendarHeading && origin) {
     els.detailDrawer.querySelector('[data-action="clear-selection"]')?.focus({ preventScroll: true });
   }

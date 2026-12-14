@@ -157,7 +157,7 @@
 #modal.almanac-dialog .modal-body .check { display: flex; }
 #modal.almanac-dialog .btn-icon.primary, .filter-popover .btn-icon.primary { color: #fff; background: var(--accent-indigo); }
 #modal.almanac-dialog .modal-body .field-label { display: flex; margin-bottom: 0; }
-:is(.almanac-view, #modal.almanac-dialog, .filter-popover, .picker) svg {
+:is(.almanac-view, #modal.almanac-dialog, .filter-popover, .picker) svg:where(:not(.document-editor-host svg)) {
   width: var(--icon-size); height: var(--icon-size); flex: none; fill: none;
   stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
 }
@@ -320,16 +320,16 @@
 /* The same reference components are used in the desktop-only workspaces. */
 /* The footer is outside the scrolling/clip container. The same sidebar grid
    anchors it to the bottom for both native resize directions. */
-#app .sidebar:has(> .sidebar-settings) { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+#app .sidebar:has(> .sidebar-settings) { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
 #app .sidebar:has(> .sidebar-settings) > .sidebar-nav { min-height: 0; }
 #app .sidebar > .sidebar-settings { padding-top: 8px; margin-top: 8px; min-width: 0; }
 #app .sidebar { --nav-icon-size: 22px; padding-inline: 10px; overflow-x: clip; }
 #app .sidebar-nav { padding-inline: 0; }
 #app .sidebar .nav-section { gap: 2px; }
-#app .sidebar :is(.sidebar-header, .sidebar-brand, .nav-item, .nav-group > summary) {
+#app .sidebar :is(.nav-item, .nav-group > summary) {
   justify-content: flex-start;
 }
-#app .sidebar :is(.sidebar-brand, .nav-item, .nav-group > summary) { padding-inline: 7px; }
+#app .sidebar :is(.nav-item, .nav-group > summary) { padding-inline: 7px; }
 #app .sidebar .nav-item {
   height: 36px;
   background: var(--nav-item-background);
@@ -339,7 +339,6 @@
 #app .sidebar :is(.nav-item > .ico, .nav-group > summary > .chev) {
   width: var(--nav-icon-size); height: var(--nav-icon-size); flex: none; margin-inline: 0;
 }
-#app .sidebar .brand-logo { background: transparent; }
 #app .sidebar .nav-group > summary > .chev { order: -1; }
 #app .nav-item[aria-current="page"] > .ico { color: var(--text-bright); }
 #app .nav-item:focus-visible { outline-offset: -2px; }
@@ -402,7 +401,6 @@
 #app .theme-switch > button.icon-btn[aria-pressed="true"] { color: var(--accent-gold); }
 
 /* Local app icon: show the visual result, never the selected filename. */
-#app .sidebar-brand .brand-logo img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
 .almanac-view .appearance-app-icon { position: relative; gap: 8px 16px; }
 .almanac-view .appearance-app-icon::before {
   content: ""; position: absolute; inset: 0 16px auto;
@@ -425,3 +423,69 @@
 }
 #app .appearance-icon-controls > .icon-btn svg { flex: none; width: 15px; height: 15px; }
 #app .appearance-icon-status[data-error] { color: var(--accent-red, #d85262); }
+
+#eng-about-dialog {
+  width: min(380px, 92vw);
+  max-height: 92vh;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-edge);
+  border-radius: 16px;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  box-shadow: var(--dialog-shadow);
+}
+#eng-about-dialog::backdrop { background: var(--dialog-scrim); }
+#eng-about-dialog header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 7px 10px 7px 18px; border-bottom: 1px solid var(--border-subtle);
+  font-size: 14px;
+}
+#eng-about-dialog button {
+  width: 28px; height: 28px; border-radius: 7px; font-size: 20px;
+  color: var(--text-muted); background: transparent; border: 0;
+}
+#eng-about-dialog button:hover { background: var(--bg-hover); color: var(--text-bright); }
+.eng-about {
+  display: flex; flex-direction: column; align-items: center;
+  padding: 30px 16px; gap: 18px; text-align: center;
+  color: var(--text-primary); font-size: 14px; line-height: 1.5;
+}
+.eng-about img { filter: drop-shadow(0 2px 3px #0002); }
+.eng-about strong { color: var(--text-bright); font-size: 22px; line-height: 1.25; }
+.eng-about span { color: var(--text-muted); }
+.work-detail-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 14px 8px; font-size: var(--font-size-small); margin: 16px 0; }
+.work-detail-grid dt { color: var(--text-muted); margin-bottom: 6px; }
+.work-detail-grid dd, .work-detail-body .drawer-props dd { overflow-wrap: anywhere; min-width: 0; }
+.work-detail-grid .inline-chip { max-width: 100%; white-space: normal; }
+[data-library-path] { overflow-wrap: anywhere; user-select: text; }
+
+.almanac-view .storage-location {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+}
+.storage-location [data-library-path] {
+  color: var(--ink-3);
+  font-size: var(--font-size-small);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.storage-actions { display: flex; align-items: center; gap: 6px; }
+.git-token { position: relative; min-width: 0; }
+#app .git-token input { padding-inline-end: 38px; }
+#app .git-token button {
+  position: absolute; inset-inline-end: 3px; top: 50%; transform: translateY(-50%);
+  width: 26px; height: 26px; color: var(--ink-3);
+}
+#app .git-token button[aria-pressed="true"] { color: var(--brand-d); }
+.settings-content[data-settings-group="data"] { container-type: inline-size; }
+@container (width < 450px) {
+  .almanac-view .storage-location { grid-template-columns: 1fr auto; gap: 5px; }
+  .storage-location [data-library-path] { grid-column: 1 / -1; grid-row: 2; }
+  .almanac-view .git-config { --git-label: 0px; --git-gap: 0px; }
+  .almanac-view .git-config-fields .field { grid-template-columns: minmax(0, 1fr); }
+}

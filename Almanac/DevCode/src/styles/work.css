@@ -71,9 +71,7 @@
 }
 .board-column[data-lane-tone] { --lane-line: color-mix(in srgb, var(--lane-vivid) 60%, var(--line)); }
 .board-column[data-lane-tone] .board-column-head {
-  border-radius: 7px 7px 0 0;
   padding-inline: 8px;
-  background: color-mix(in srgb, var(--lane-vivid) var(--color-card-strength), var(--workspace-raised));
   color: var(--lane-ink);
 }
 .board-column[data-lane-tone] .work-card {

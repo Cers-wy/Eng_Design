@@ -2,7 +2,7 @@
 
 **从需求出发，把设计做成能验证的原型、能交付的软件。**
 
-Eng_Design 面向工程设计和个人项目。它把需求、方案、原型与软件产出放在同一条工作线上，也把高频的个人快捷工具留在手边。仓库当前可用的桌面应用是 **Almanac V3.0.4**。
+Eng_Design 面向工程设计和个人项目。它把需求、方案、原型与软件产出放在同一条工作线上，也把高频的个人快捷工具留在手边。桌面应用已更名为 **EngDesign**，`main` 分支当前源码版本为 **3.0.5**。
 
 | 工作阶段 | 在 Eng_Design 里做什么 |
 | --- | --- |
@@ -13,6 +13,7 @@ Eng_Design 面向工程设计和个人项目。它把需求、方案、原型与
 
 ## 开始使用
 
-- **最新版本**：Almanac **V3.0.4**（[macOS Apple 芯片版安装包](Almanac/release-out/Almanac_3.0.4_macos_arm64.dmg) · [SHA-256 校验](Almanac/release-out/SHA256SUMS-3.0.4.txt) · [V3.0.4 更新说明](Almanac/RELEASE-V3.0.4.md)）。macOS 包采用本地 ad-hoc 签名，未经过 Apple 公证。
+- **仓库内现有安装包**：Almanac **V3.0.4**（[macOS Apple 芯片版安装包](Almanac/release-out/Almanac_3.0.4_macos_arm64.dmg) · [SHA-256 校验](Almanac/release-out/SHA256SUMS-3.0.4.txt) · [V3.0.4 更新说明](Almanac/RELEASE-V3.0.4.md)）。macOS 包采用本地 ad-hoc 签名，未经过 Apple 公证。
+- **3.0.5 状态**：本次更新源码。正文关闭后的内存回落尚未通过验收，未在仓库发布 3.0.5 安装包。
 - [应用源码](Almanac/) · [开发与构建说明](Almanac/DevCode/README.md)。
 - 应用默认将数据保存在本机。若启用 Git 数据同步，请使用自己的私有仓库，不要把业务数据或访问令牌提交到本项目。

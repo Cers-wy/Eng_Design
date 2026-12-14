@@ -1,5 +1,4 @@
 #app .location-bar:has(> .workspace-search) { position: relative; }
-.location-bar:has(> .workspace-search) .location-subtitle { display: none; }
 .workspace-search {
   position: absolute; inset-inline: 0; margin-inline: auto; width: min(36%, 320px); min-width: 0;
   display: flex; align-items: center; border-radius: var(--radius-sm); background: var(--bg-control);

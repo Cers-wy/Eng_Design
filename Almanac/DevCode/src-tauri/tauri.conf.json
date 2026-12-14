@@ -1,6 +1,6 @@
 {
-  "productName": "Almanac",
-  "version": "3.0.4",
+  "productName": "EngDesign",
+  "version": "3.0.5",
   "identifier": "app.almanac.desktop.dev",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -12,7 +12,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Almanac",
+        "title": "EngDesign",
         "width": 1320,
         "height": 860,
         "minWidth": 760,

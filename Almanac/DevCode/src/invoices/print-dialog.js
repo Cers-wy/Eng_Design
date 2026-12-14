@@ -107,7 +107,7 @@ export function openPrint(records = []) {
       } else if ((type === 'previous' || type === 'next') && isCurrent()) {
         await turnPage(page + (type === 'next' ? 1 : -1));
       } else if (type === 'save-pdf' && isCurrent()) {
-        if (await saveBytes(prepared.bytes, 'Almanac-合并发票.pdf', items.map(item => item.path).filter(Boolean))) modal.status('已保存合并 PDF');
+        if (await saveBytes(prepared.bytes, 'EngDesign-合并发票.pdf', items.map(item => item.path).filter(Boolean))) modal.status('已保存合并 PDF');
       } else if (type === 'system-print' && isCurrent()) {
         await systemPrint();
       }

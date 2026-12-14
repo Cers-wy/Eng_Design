@@ -113,7 +113,7 @@ export function openFilter(trigger, title, definitions, current, update, { saveL
     if (!saving) close(true);
   }, { signal });
   reset.addEventListener('click', () => {
-    if (saveLabel) return close(true);
+    if (saveLabel || more) return close(true);
     apply({});
   }, { signal });
   form.addEventListener('submit', event => {

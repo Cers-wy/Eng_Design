@@ -1,3 +1,5 @@
+import { dependencyProblem } from './dependencies.js';
+import { validateControl, problemText } from '../core/ui.js';
 import DOMPurify from 'dompurify';
 import { call, chooseFiles, readInput } from '../core/api.js';
 import { attachmentEditor, fileType } from '../core/forms.js';
@@ -108,7 +110,7 @@ function connectDependencyDisclosure(form, signal) {
 
   summary.addEventListener('click', event => {
     event.preventDefault();
-    opening = !opening;
+    opening = motion ? !opening : !disclosure.open;
     if (reducedMotion.matches || !content.animate) return settle();
     const from = disclosure.open ? content.getBoundingClientRect().height : 0;
     motion?.cancel();
@@ -145,6 +147,10 @@ function connectDependencySearch(form, key, options, selectedIds, signal) {
   const records = new Map(options.map(item => [item.id, item]));
   let matches = [];
   function paintSelected() {
+    for (const node of form.querySelectorAll('[data-dependency-field] input[type=search]')) {
+      node.setCustomValidity('');
+      validateControl(node);
+    }
     selectedList.innerHTML = [...selected].map(id => {
       const title = records.get(id)?.fields.title || id;
       return `<span class="dependency-chip">
@@ -229,17 +235,14 @@ export function editWork(store, { kind, record, status, start, direct = false, o
     ${field('结束日期', 'end', values.end, 'date', `min="${esc(values.start)}"`)}`;
   const modal = openModal(`${record ? '编辑' : '新建'}${kindLabel}`, `
     ${field('主题', 'title', values.title, 'text', 'required maxlength="50"' + (record ? '' : ' autofocus'))}
-    ${requirement ? `<div class="form-grid">
-      ${project}${category}${priority}${statusField}
-      ${field('提出人', 'proposer', values.proposer)}${field('来源', 'origin', values.origin)}
-      ${dates}
-      ${record ? field('参与人', 'participants', values.participants) : ''}
-      ${versioned ? field('版本 / 迭代', 'version', values.version, 'text', record?'readonly':'required maxlength="50"') : ''}
-    </div>` : `<div class="form-grid">${project}${priority}${category}${statusField}</div>
-    <div class="form-grid">${dates}${field('负责人', 'owner', values.owner, 'text', 'maxlength="120"')}</div>`}
+    <div class="form-grid work-essential">${project}${priority}${category}${statusField}${dates}</div>
+    ${versioned ? field('版本 / 迭代', 'version', values.version, 'text', record?'readonly':'required maxlength="50"') : ''}
     ${hasLegacyTimes ? `<div class="form-grid">
       ${field('开始时间', 'startTime', values.startTime, 'time')}${field('结束时间', 'endTime', values.endTime, 'time')}
     </div>` : ''}
+    ${richEditor(values.description)}${attachments.markup}
+    <div class="form-grid">${requirement ? `${field('提出人', 'proposer', values.proposer)}${field('来源', 'origin', values.origin)}
+      ${record ? field('参与人', 'participants', values.participants) : ''}` : field('负责人', 'owner', values.owner, 'text', 'maxlength="120"')}</div>
     <details class="dependency-disclosure"><summary>${versioned ? '阶段日期与依赖关系' : '依赖关系'}</summary>
       <div class="dependency-content">
       ${versioned ? `<div class="form-grid">${stages.map(([id, title]) =>
@@ -251,7 +254,7 @@ export function editWork(store, { kind, record, status, start, direct = false, o
       </div>
     </details>
     ${record?.source ? `<div class="file-row"><span>来源需求</span><button type="button" class="link-button" data-action="related:${record.source}">${esc(store.get(record.source)?.fields.title)}</button></div>` : ''}
-    ${richEditor(values.description)}${attachments.markup}`, {
+    `, {
     origin, drawer: true, replaceDrawer, onClose, closeLabel: replaceDrawer ? '返回详情' : '取消',
     actions: (record ? button('delete-work', '删除', 'trash', { plain: true }) : '') +
       (record && versioned ? button('convert', converted ? '查看关联任务' : '转为任务', 'arrow') : '') +
@@ -294,10 +297,33 @@ export function editWork(store, { kind, record, status, start, direct = false, o
         fields.stageDates = Object.fromEntries(stages.map(([id]) => [id, data.get('stage-' + id)]).filter(([, value]) => value));
         if (fields.status !== existing.status && !fields.stageDates[fields.status]) fields.stageDates[fields.status] = today();
       }
-      await store.save(kind, fields, record?.id, attachments.paths, attachments.removals);
+      function report(key, message) {
+        const input = form.elements.namedItem(key + '-query') || form.elements.namedItem(key);
+        if (!input) throw new Error(message);
+        const disclosure = input.closest('details');
+        if (disclosure) disclosure.open = true;
+        input.setCustomValidity(message);
+        const invalid = validateControl(input);
+        invalid?.control.focus();
+        input.closest('.field').scrollIntoView({ block: 'center' });
+      }
+      const issue = dependencyProblem(dependencyOptions, record?.id, fields.dependencies, fields.successors);
+      if (issue) return report(...issue);
+      try {
+        await store.save(kind, fields, record?.id, attachments.paths, attachments.removals);
+      } catch (failure) {
+        const message = problemText(failure);
+        const key = [['前置','dependencies'], ['后置','successors'], ['所属项目','project'], ['结束日期','end'], ['名称不能为空','title']]
+          .find(([prefix]) => message.includes(prefix))?.[1];
+        if (!key) throw failure;
+        return report(key, message);
+      }
       close();
     },
   });
+  for (const type of ['input','change']) modal.form.addEventListener(type, ({ target }) => {
+    if (target.matches('input, select') && !target.closest('.dependency-search')) target.setCustomValidity('');
+  }, { capture: true, signal: modal.signal });
   connectDependencyDisclosure(modal.form, modal.signal);
   connectDependencySearch(modal.form, 'dependencies', dependencyOptions, values.dependencies || [], modal.signal);
   connectDependencySearch(modal.form, 'successors', dependencyOptions,

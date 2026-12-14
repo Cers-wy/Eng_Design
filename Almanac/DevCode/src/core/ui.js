@@ -147,6 +147,7 @@ export function problemText(problem) {
 function fieldProblem(input, label) {
   if (!input.willValidate) return '';
   const { validity, type, value } = input;
+  if (validity.customError) return input.validationMessage;
   if (validity.badInput) return `请输入有效的${label}`;
   if (validity.valueMissing || (input.required && !value.trim())) {
     return input.matches('select, [type="date"], [type="month"]') ? `请选择${label}` : `请输入${label}`;
@@ -296,7 +297,7 @@ export function openModal(title, body, { actions = '', titleActions = '', wide =
   let submitted = false;
   const refreshError = event => {
     const input = event.target;
-    if (!input.matches('input, select, textarea') || !input.closest('.field') || input.closest('[hidden]:not(input)')) return;
+    if (!input.matches('input, select, textarea') || !input.closest('.field') || input.parentElement.closest('[hidden]')) return;
     if (submitted || input.closest('.field').querySelector('.field-error:not([hidden])') ||
       (event.type === 'change' && input.value)) validateControl(input);
   };
@@ -306,13 +307,13 @@ export function openModal(title, body, { actions = '', titleActions = '', wide =
     event.preventDefault();
     if (!onSubmit || busy || closing) return;
     submitted = true;
-    const invalid = [...form.elements].filter(input => input.matches('input, select, textarea') && !input.closest('[hidden]:not(input)'))
+    const invalid = [...form.elements].filter(input => input.matches('input, select, textarea') && !input.parentElement.closest('[hidden]'))
       .map(validateControl).find(Boolean);
     if (invalid) {
       const details = invalid.control.closest('details');
       if (details) details.open = true;
       invalid.control.focus();
-      if (invalid.error) invalid.error.scrollIntoView({ block: 'nearest' });
+      if (invalid.error) invalid.control.closest('.field').scrollIntoView({ block: 'center' });
       else failure(invalid.message);
       return;
     }

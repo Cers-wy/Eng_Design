@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Component, Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
 };
@@ -15,6 +15,9 @@ use uuid::Uuid;
 const TEXT_LIMIT: usize = 8 * 1024 * 1024;
 const ASSET_LIMIT: usize = 32 * 1024 * 1024;
 const PACKAGE_LIMIT: usize = 48 * 1024 * 1024;
+#[cfg(test)]
+use std::io::Write;
+#[cfg(test)]
 const ASSET_PREFIX: &str = "almanac-images-";
 
 pub fn ensure_tables(db: &Connection) -> Result<()> {
@@ -72,6 +75,8 @@ impl DocumentGroup {
 
 #[derive(Serialize)]
 pub struct Summary {
+    meeting: bool,
+    folder: Option<String>,
     id: String,
     name: String,
     group: DocumentGroup,
@@ -79,6 +84,8 @@ pub struct Summary {
 
 #[derive(Serialize)]
 pub struct Document {
+    meeting: bool,
+    folder: Option<String>,
     name: String,
     markdown: String,
     prototype: Option<String>,
@@ -104,6 +111,8 @@ struct SavedDocument {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Draft {
+    #[serde(default)]
+    meeting: bool,
     id: Uuid,
     name: String,
     markdown: String,
@@ -328,7 +337,7 @@ pub async fn list_documents(app: tauri::AppHandle) -> Result<Vec<Summary>> {
         let mut query = store
             .db
             .prepare(
-                "SELECT d.id,d.name,g.project,g.iteration FROM documents d
+                "SELECT d.id,d.name,g.project,g.iteration,EXISTS(SELECT 1 FROM meeting_notes WHERE document=d.id),(SELECT folder FROM project_folders WHERE project=g.project) FROM documents d
                 LEFT JOIN document_groups g ON g.document=d.id
                 ORDER BY d.updated_at DESC,d.rowid DESC",
             )
@@ -339,6 +348,7 @@ pub async fn list_documents(app: tauri::AppHandle) -> Result<Vec<Summary>> {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     group: DocumentGroup::read(row, 2)?,
+                    meeting: row.get(4)?,folder:row.get(5)?,
                 })
             })
             .map_err(error)?;
@@ -350,10 +360,10 @@ pub async fn list_documents(app: tauri::AppHandle) -> Result<Vec<Summary>> {
 #[tauri::command]
 pub async fn read_document(app: tauri::AppHandle, id: String) -> Result<Document> {
     access(app, move |store| {
-        let (name, markdown, prototype, group) = store
+        let (name, markdown, prototype, group, meeting, folder) = store
             .db
             .query_row(
-                "SELECT d.name,d.markdown,d.prototype,g.project,g.iteration FROM documents d
+                "SELECT d.name,d.markdown,d.prototype,g.project,g.iteration,EXISTS(SELECT 1 FROM meeting_notes WHERE document=d.id),(SELECT folder FROM project_folders WHERE project=g.project) FROM documents d
                  LEFT JOIN document_groups g ON g.document=d.id WHERE d.id=?1",
                 [&id],
                 |row| {
@@ -361,7 +371,7 @@ pub async fn read_document(app: tauri::AppHandle, id: String) -> Result<Document
                         row.get(0)?,
                         row.get(1)?,
                         row.get(2)?,
-                        DocumentGroup::read(row, 3)?,
+                        DocumentGroup::read(row, 3)?, row.get(5)?, row.get(6)?,
                     ))
                 },
             )
@@ -375,7 +385,7 @@ pub async fn read_document(app: tauri::AppHandle, id: String) -> Result<Document
             .map_err(error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(error)?;
-        Ok(Document {
+        Ok(Document {meeting, folder,
             name,
             markdown,
             prototype,
@@ -543,7 +553,7 @@ pub async fn delete_document(app: tauri::AppHandle, id: Uuid) -> Result<()> {
     .await
 }
 
-fn markdown_copy_name(title: &str) -> String {
+pub(crate) fn markdown_copy_name(title: &str) -> String {
     let extension = extension(title);
     let (stem, suffix) = if matches!(extension.as_str(), "md" | "markdown") {
         let (stem, suffix) = title.rsplit_once('.').expect("known extension");
@@ -590,6 +600,7 @@ fn markdown_copy_name(title: &str) -> String {
     format!("{trimmed}.{suffix}")
 }
 
+#[cfg(test)]
 fn write_markdown_copy(db: &Connection, id: &str, directory: &Path) -> Result<()> {
     let (title, markdown): (String, String) = db
         .query_row(
@@ -631,37 +642,10 @@ fn write_markdown_copy(db: &Connection, id: &str, directory: &Path) -> Result<()
 
 #[tauri::command]
 pub async fn open_document_folder(app: tauri::AppHandle, id: Uuid) -> Result<()> {
-    #[cfg(not(target_os = "windows"))]
-    let folder = app
-        .path()
-        .app_cache_dir()
-        .map_err(error)?
-        .join("document-copies");
     access(app, move |store| {
-        #[cfg(target_os = "windows")]
-        let folder = store
-            .path
-            .parent()
-            .ok_or("数据目录无效")?
-            .join("document-copies");
-        // Use a freshly created private child, so an existing exported copy,
-        // guessed filename, or a symlink can never be overwritten by the IPC.
-        fs::create_dir_all(&folder).map_err(error)?;
-        if !fs::symlink_metadata(&folder)
-            .map_err(error)?
-            .file_type()
-            .is_dir()
-        {
-            return Err("文档副本目录无效".into());
-        }
-        let copy = tempfile::Builder::new()
-            .prefix("文档-")
-            .tempdir_in(folder)
-            .map_err(error)?;
-        write_markdown_copy(&store.db, &id.to_string(), copy.path())?;
-        crate::open_local_folder(copy.path())?;
-        let _kept = copy.keep();
-        Ok(())
+        crate::library::refresh(store, false)?;
+        let folder = crate::library::document_dir(&store.db, &id.to_string())?;
+        crate::open_local_folder(&crate::library::root(store).join(folder))
     })
     .await
 }
@@ -696,6 +680,9 @@ pub async fn save_document(app: tauri::AppHandle, draft: Draft) -> Result<()> {
             ON CONFLICT(id) DO UPDATE SET name=excluded.name,markdown=excluded.markdown,updated_at=unixepoch()",
             params![id, name, draft.markdown],
         ).map_err(error)?;
+        if draft.meeting {
+            tx.execute("INSERT OR IGNORE INTO meeting_notes VALUES(?1)",[&id]).map_err(error)?;
+        }
         if let Some(mut group) = draft.group {
             group.iteration = group.iteration.map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty());
@@ -714,7 +701,10 @@ pub async fn save_document(app: tauri::AppHandle, draft: Draft) -> Result<()> {
             if group.iteration.as_ref().is_some_and(|value| value.chars().count() > 50 || value.contains(['\r', '\n'])) {
                 return Err("迭代名称不能超过 50 个字符".into());
             }
-            group.write(&tx, &id)?;
+            if current.as_ref().map(|item| &item.group) != Some(&group) {
+                group.write(&tx, &id)?;
+                crate::library::folders(&tx)?;
+            }
         }
         if draft.prototype_token.is_some() {
             tx.execute("DELETE FROM document_prototype_files WHERE document=?1", [&id]).map_err(error)?;

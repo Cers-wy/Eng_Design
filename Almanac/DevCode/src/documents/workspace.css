@@ -143,7 +143,6 @@
 @media (max-width: 900px) {
   .document-title-tools > .btn-icon { padding-inline: 4px; }
   .document-title-tools > .btn-icon > span { display: none; }
-  .location-bar:has(.document-title-tools:not([hidden])) .location-subtitle { display: none; }
 }
 .document-list { overflow: auto; min-height: 0; padding: 8px 6px 12px; }
 .document-row {
@@ -159,6 +158,7 @@
   font-size: var(--font-size-small);
   cursor: pointer;
 }
+.document-row + .document-row { margin-block-start: 6px; }
 .document-row-label {
   display: block;
   min-width: 0;
@@ -170,7 +170,6 @@
 .document-row:hover:not([aria-current]) { background: var(--row-hover); }
 .document-row:focus-visible { outline: none; background: var(--bg-active); color: var(--text-bright); }
 /* Document lists and the current file use the same app title bar as the editor commands. */
-.location-left:has(.document-title-context) .location-subtitle { display: none; }
 .document-title-context { flex: 1; min-width: 0; gap: 8px; }
 .document-library-actions { flex: none; }
 .document-identity {
@@ -211,9 +210,15 @@
   content: '';
 }
 
-.document-start { flex: 1; align-content: center; text-align: center; color: var(--text-muted); }
-.document-start p { margin-bottom: 8px; }
-.document-start .btn-icon { padding-inline: 8px; }
+.document-start:not([hidden]) {
+  flex: 1; min-height: 0; overflow: auto; display: grid; place-content: safe center;
+  grid-template-columns: minmax(0, max-content); gap: 4px; padding: 12px; color: var(--text-muted);
+}
+.document-start p { margin: 0 0 8px; text-align: center; }
+#app .document-start .btn-icon {
+  display: flex; width: 100%; min-height: 34px; justify-content: flex-start;
+  gap: 9px; padding: 6px 12px; text-align: left;
+}
 .document-panes { flex: 1; display: flex; min-height: 0; overflow: hidden; }
 .document-main { flex: 1; }
 .document-editor-shell {
@@ -858,13 +863,6 @@
   .document-prototype { inset-inline-end: 0; width: min(560px, 94%); }
 }
 @media (max-width: 680px) {
-  .location-left:has(.document-title-context) > .location-icon { display: none; }
-  .location-left:has(.document-title-context) > .location-title {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    clip-path: inset(50%);
-  }
   .document-title-context { gap: 4px; }
   .document-library-actions { gap: 0; }
   .document-library-actions .btn-icon { padding-inline: 3px; }
@@ -964,3 +962,6 @@
 .document-context-menu button:focus-visible { outline: 1px solid var(--accent-indigo-bright); outline-offset: -1px; }
 .document-context-menu button[data-document-command="delete"] { color: var(--accent-rose); }
 .document-context-menu button:disabled { opacity: .45; cursor: default; }
+.document-list > .document-group + .document-group { margin-top: 14px; border-top: 1px solid var(--border-subtle); padding-top: 10px; }
+.document-group summary svg { width: 15px; height: 15px; flex: none; }
+.document-group-items { border-inline-start-color: var(--border-strong); }

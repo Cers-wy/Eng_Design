@@ -50,7 +50,7 @@ impl Repository<'_> {
                 "-c",
                 "credential.helper=",
                 "-c",
-                "user.name=Almanac",
+                "user.name=EngDesign",
                 "-c",
                 "user.email=almanac@localhost",
             ])
@@ -111,7 +111,7 @@ impl Repository<'_> {
             (Some("100644" | "100755"), Some("blob"), Some(blob), Some(REMOTE_SNAPSHOT)) => {
                 Ok(Some(blob.to_owned()))
             }
-            _ => Err("main 分支的 Almanac 快照路径已被其他内容占用，未修改仓库".into()),
+            _ => Err("main 分支的 EngDesign 快照路径已被其他内容占用，未修改仓库".into()),
         }
     }
 
@@ -130,7 +130,7 @@ impl Repository<'_> {
             "无法登记快照文件",
         )?;
         let tree = self.run(&["write-tree"], "无法创建快照目录")?;
-        let mut args = vec!["commit-tree", &tree, "-m", "Almanac 数据快照"];
+        let mut args = vec!["commit-tree", &tree, "-m", "EngDesign 数据快照"];
         if let Some(base) = base {
             args.extend(["-p", base]);
         }
@@ -148,7 +148,7 @@ impl Repository<'_> {
     }
 
     fn download(&self, target: &str, output: &Path) -> Result<()> {
-        let raw_size = self.run(&["cat-file", "-s", target], "远端分支缺少 Almanac 快照")?;
+        let raw_size = self.run(&["cat-file", "-s", target], "远端分支缺少 EngDesign 快照")?;
         let size = raw_size.parse::<u64>().map_err(error)?;
         if size == 0 || size > SYNC_LIMIT {
             return Err("远端快照过大或为空".into());
@@ -196,7 +196,7 @@ fn validate_remote(remote: &str) -> Result<Url> {
 }
 
 fn token_file(store: &Store) -> Result<std::path::PathBuf> {
-    Ok(store.path.parent().ok_or("数据目录无效")?.join(TOKEN_FILE))
+    Ok(store.config_dir.join(TOKEN_FILE))
 }
 
 /// Reads `{ "tokens": { "<remote>": "<token>" } }`. A missing file is empty.
@@ -223,7 +223,10 @@ fn save_token(path: &Path, remote: &str, token: &str) -> Result<()> {
     // Only the current repository is kept, so replaced repositories do not
     // leave stale tokens behind.
     tokens.clear();
-    tokens.insert(remote.to_owned(), serde_json::Value::String(token.to_owned()));
+    tokens.insert(
+        remote.to_owned(),
+        serde_json::Value::String(token.to_owned()),
+    );
     let body = serde_json::to_vec_pretty(&serde_json::json!({ "version": 1, "tokens": tokens }))
         .map_err(error)?;
     let parent = path.parent().ok_or("数据目录无效")?;
@@ -251,6 +254,21 @@ fn read_token(path: &Path, remote: &str) -> Result<String> {
         .filter(|token| !token.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| "未找到该仓库的 Git 访问令牌，请在数据管理中重新填写并保存配置".into())
+}
+
+// Only the active repository can be previewed. Never include credentials in settings snapshots.
+pub fn token_preview(store: &Store, remote: &str, reveal: bool) -> Result<Option<String>> {
+    let current = store.preference("gitRemote")?;
+    if current.as_ref().and_then(|value| value.as_str()) != Some(remote) {
+        return Ok(None);
+    }
+    let tokens = read_tokens(&token_file(store)?)?;
+    Ok(tokens
+        .get(remote)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(|token| if reveal { token } else { "********" }.to_owned()))
 }
 
 pub fn configure(store: &mut Store, remote: &str, token: &str) -> Result<()> {
@@ -317,7 +335,7 @@ fn sync(
     let baseline_key = format!("gitMainSnapshot:{remote}");
     let next = if restore {
         let blob = remote_blob
-            .ok_or("main 分支还没有 Almanac 快照，Space 的旧快照不会被当作 Almanac 恢复")?;
+            .ok_or("main 分支还没有 EngDesign 快照，Space 的旧快照不会被当作 EngDesign 恢复")?;
         repository.download(&blob, &data)?;
         restore_snapshot(store, &data)?;
         blob
@@ -351,20 +369,33 @@ mod tests {
         let mut store = Store::open(temp.path().join("almanac.sqlite")).unwrap();
         assert!(configure(&mut store, "https://example.test/Ab.git", "  ").is_err());
         configure(&mut store, "https://example.test/Ab.git", " secret-1 ").unwrap();
+        let remote = "https://example.test/Ab.git";
+        assert_eq!(token_preview(&store, remote, false).unwrap().as_deref(), Some("********"));
+        assert_eq!(token_preview(&store, remote, true).unwrap().as_deref(), Some("secret-1"));
+        assert!(token_preview(&store, "https://example.test/ab.git", true).unwrap().is_none());
         let path = temp.path().join(TOKEN_FILE);
         assert!(path.is_file());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
-        assert_eq!(read_token(&path, "https://example.test/Ab.git").unwrap(), "secret-1");
+        assert_eq!(
+            read_token(&path, "https://example.test/Ab.git").unwrap(),
+            "secret-1"
+        );
         // Repository paths are case-sensitive.
         assert!(read_token(&path, "https://example.test/ab.git").is_err());
         // Re-configuring replaces the old repository's token.
         configure(&mut store, "https://example.test/other.git", "secret-2").unwrap();
         assert!(read_token(&path, "https://example.test/Ab.git").is_err());
-        assert_eq!(read_token(&path, "https://example.test/other.git").unwrap(), "secret-2");
+        assert_eq!(
+            read_token(&path, "https://example.test/other.git").unwrap(),
+            "secret-2"
+        );
         // The token never enters the database that synchronization uploads.
         let leaked: i64 = store
             .db
@@ -379,7 +410,10 @@ mod tests {
         fs::write(&path, b"{not json").unwrap();
         assert!(read_token(&path, "https://example.test/other.git").is_err());
         configure(&mut store, "https://example.test/other.git", "secret-3").unwrap();
-        assert_eq!(read_token(&path, "https://example.test/other.git").unwrap(), "secret-3");
+        assert_eq!(
+            read_token(&path, "https://example.test/other.git").unwrap(),
+            "secret-3"
+        );
     }
 
     #[test]
@@ -455,7 +489,7 @@ mod tests {
             .unwrap();
         assert!(sync(&mut secondary, uri.as_str(), None, "file", true)
             .unwrap_err()
-            .contains("还没有 Almanac 快照"));
+            .contains("还没有 EngDesign 快照"));
         sync(&mut primary, uri.as_str(), None, "file", false).unwrap();
         let head = old.fetch().unwrap().unwrap();
         assert_eq!(

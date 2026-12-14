@@ -108,7 +108,29 @@ async fn apply(window: &tauri::WebviewWindow, bytes: Option<Vec<u8>>) -> Result<
     Ok(())
 }
 
+#[cfg(debug_assertions)]
+pub fn development_icon(window: &tauri::WebviewWindow) -> Result<()> {
+    let icon = tauri::include_image!("icons/dev/256x256.png");
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn almanac_dock_apply_icon(bytes: *const u8, side: u32) -> i32;
+        }
+        // Tauri setup runs on the main thread. AppKit copies the pixels immediately.
+        if unsafe { almanac_dock_apply_icon(icon.rgba().as_ptr(), SIDE) } == 0 {
+            return Err("无法设置开发版图标".into());
+        }
+        let _ = window;
+    }
+    #[cfg(not(target_os = "macos"))]
+    window.set_icon(icon).map_err(error)?;
+    Ok(())
+}
+
 fn path(window: &tauri::WebviewWindow) -> Result<PathBuf> {
+    if cfg!(debug_assertions) {
+        return Err("开发版使用固定图标".into());
+    }
     if window.label() != "main" {
         return Err("仅主窗口可修改图标。".into());
     }

@@ -546,3 +546,6 @@ textarea { resize: vertical; }
   .git-config { --git-label: 0px; --git-gap: 0px; }
   .git-config-fields .field { grid-template-columns: minmax(0, 1fr); }
 }
+.form-grid.work-essential { grid-template-columns: repeat(3,minmax(0,1fr)); align-items: start; gap: 12px 10px; }
+.field :is(input, textarea, button)[aria-invalid=true] { box-shadow: inset 0 0 0 1px var(--red); }
+.filter-more .select-trigger span, .work-essential [data-picker] span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
