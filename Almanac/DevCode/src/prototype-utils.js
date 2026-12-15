@@ -1,4 +1,5 @@
 import { convertFileSrc } from '@tauri-apps/api/core';
+import { referenceChoices } from './work/model.js';
 import { select } from './core/ui.js';
 import { iterationPreference } from './work/iteration-model.js';
 
@@ -11,10 +12,9 @@ export function prototypeUrl({ token, entry }) {
 }
 
 export function groupFields(store, entries, current = ungrouped) {
-  const options = store.all('project').filter(item => item.fields.enabled !== false || item.id === current.project)
-    .map(item => [item.id, item.fields.title]);
+  const options = referenceChoices(store, 'project', current.project);
   if (current.project && !options.some(([id]) => id === current.project)) {
-    options.push([current.project, projectTitle(store, current.project)]);
+    options.push([current.project, projectTitle(store, current.project), true]);
   }
   options.sort((a, b) => sortNames(a[1], b[1]));
   const plans = store.preferences[iterationPreference];

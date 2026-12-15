@@ -93,8 +93,8 @@ export function select(label, key, value, entries, attrs = '', emptyLabel = '不
   // Keep form values and validation in a hidden control. Only the themed trigger is interactive.
   return `<div class="field select-field">
     ${fieldLabel(label, id)}
-    <select name="${esc(key)}" hidden ${multiple ? 'multiple' : ''} ${attrs}>${entries.map(([id, title]) =>
-      `<option value="${esc(id)}"${selected.has(id) ? ' selected' : ''}>${esc(title)}</option>`).join('')}</select>
+    <select name="${esc(key)}" hidden ${multiple ? 'multiple' : ''} ${attrs}>${entries.map(([id, title, historical]) =>
+      `<option${historical === true ? ' hidden' : ''} value="${esc(id)}"${selected.has(id) ? ' selected' : ''}>${esc(title)}</option>`).join('')}</select>
     <button id="${id}" class="select-trigger" type="button" data-picker="select" data-label="${esc(label)}"
       aria-label="${esc(`${requiredLabel(label, attrs)}，${caption}`)}" aria-haspopup="listbox" aria-expanded="false"
       ${multiple ? `data-placeholder="${esc(emptyLabel)}"` : ''} ${/(?:^|\s)disabled(?:\s|$)/.test(attrs) ? 'disabled' : ''}>

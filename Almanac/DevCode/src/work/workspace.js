@@ -133,6 +133,12 @@ export function workWorkspace(store, redraw, navigate) {
     boardItems.clear();
     const config = store.preferences.board || {};
     const available = page === 'task' ? taskStatuses() : columns;
+    if (page === 'task') {
+      const used = new Set(items.map(item => item.fields.status));
+      for (const item of store.all('status')) {
+        if (item.fields.enabled === false && used.has(item.id)) available.push([item.id, item.fields.title]);
+      }
+    }
     const picked = fixed ? available.map(([id])=>id) : selectedColumnIds(page, available);
     const order = new Map(available.map(([id], index) => [id, index]));
     const statuses = available.filter(([id]) => picked.includes(id));
@@ -276,7 +282,7 @@ export function workWorkspace(store, redraw, navigate) {
     const statuses = task ? taskStatuses() : stages;
     const current = f.status || '';
     const statusChoices = statuses.some(([value]) => value === current) ? statuses :
-      [...statuses, [current, nameOf(store, current) || '未分类']];
+      [...statuses, [current, nameOf(store, current) || '未分类', task]];
     const properties = [['项目', nameOf(store, f.project)], ['分类', nameOf(store, f.category)],
       ['开始日期', f.start], ['结束日期', f.end]];
     if (!task && f.version) properties.push(['版本 / 迭代', f.version]);
@@ -548,6 +554,7 @@ export function workWorkspace(store, redraw, navigate) {
       }
       const item = store.get(id);
       if (!item || (item.fields.status || '') === column.dataset.column) return;
+      if (item.kind === 'task' && store.get(column.dataset.column)?.fields.enabled === false) return;
       const next = stageFor(item.kind, column.dataset.column, today(), item.fields);
       moving.add(id);
       void store.save(item.kind, next, id).catch(error => say(problemText(error))).finally(() => moving.delete(id));
@@ -581,9 +588,9 @@ export function workWorkspace(store, redraw, navigate) {
       });
       if (key === 'work-add') {
         const kind = kindOf(page);
-        if (kind === 'requirement' && !store.all('project').length) {
+        if (kind === 'requirement' && !store.all('project').some(item => item.fields.enabled !== false)) {
           navigate('basic');
-          say('请先在基础设置创建项目');
+          say('请先在基础设置中创建或启用项目');
           return;
         }
         const start = views[page] === 'calendar' ? calendars[page].selected : undefined;

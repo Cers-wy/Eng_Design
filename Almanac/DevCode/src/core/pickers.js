@@ -142,7 +142,7 @@ export function installPickers() {
     let month;
     let focus;
     if (select) {
-      popup.innerHTML = Array.from(input.options, (option, index) =>
+      popup.innerHTML = Array.from(input.options, (option, index) => option.hidden ? '' :
         `<button type="button" role="option" tabindex="-1" data-index="${index}" aria-selected="${option.selected}"
           ${option.disabled ? 'disabled' : ''}><span>${esc(option.textContent)}</span>${option.selected ? icon('confirm') : ''}</button>`).join('');
       focus = popup.querySelector('[aria-selected="true"]:enabled') || popup.querySelector('button:enabled');

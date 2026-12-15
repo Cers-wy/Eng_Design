@@ -22,7 +22,8 @@
 .prototype-records[data-view-mode="cards"] .prototype-caption { padding-inline-end: 72px; }
 .prototype-records[data-view-mode="cards"] .prototype-actions { grid-area: 1 / 1; justify-self: end; align-self: end; }
 .prototype-caption { display: grid; gap: 4px; padding: 10px 12px; min-width: 0; }
-.prototype-caption strong { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.prototype-caption strong { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.prototype-caption strong span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .prototype-caption time { color: var(--text-muted); font-size: var(--font-size-small); }
 .prototype-records[data-view-mode="list"] .prototype-caption {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px;

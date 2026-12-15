@@ -1,6 +1,6 @@
 {
   "productName": "EngDesign",
-  "version": "3.0.5",
+  "version": "3.0.6",
   "identifier": "app.almanac.desktop.dev",
   "build": {
     "beforeDevCommand": "npm run dev",

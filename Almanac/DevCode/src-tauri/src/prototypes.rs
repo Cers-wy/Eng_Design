@@ -78,13 +78,13 @@ fn validate_group(
         if Some(project) != previous {
             let exists: bool = db
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM records WHERE id=?1 AND kind='project')",
+                    "SELECT EXISTS(SELECT 1 FROM records WHERE id=?1 AND kind='project' AND coalesce(json_extract(payload,'$.enabled'),1)<>0)",
                     [project],
                     |row| row.get(0),
                 )
                 .map_err(error)?;
             if !exists {
-                return Err("所选项目已不存在，请重新选择".into());
+                return Err("所选项目已停用或不存在，请重新选择".into());
             }
         }
     } else if group.iteration.is_some() {
@@ -130,14 +130,55 @@ pub async fn save_prototype(
             "INSERT INTO prototypes (id,name,entry,project,iteration,thumbnail) VALUES (?1,?2,?3,?4,?5,?6)",
             params![id, name, package.entry, group.project, group.iteration, thumbnail],
         ).map_err(error)?;
-        {
-            let mut insert = tx.prepare("INSERT INTO prototype_files VALUES (?1,?2,?3)").map_err(error)?;
-            for (path, bytes) in &package.files {
-                insert.execute(params![id, path, bytes]).map_err(error)?;
-            }
-        }
+        write_files(&tx,&id,&package)?;
         tx.commit().map_err(error)
     }).await
+}
+
+fn write_files(db: &Connection, id: &str, package: &Prototype) -> Result<()> {
+    let mut insert = db
+        .prepare("INSERT INTO prototype_files VALUES (?1,?2,?3)")
+        .map_err(error)?;
+    for (path, bytes) in &package.files {
+        insert.execute(params![id, path, bytes]).map_err(error)?;
+    }
+    Ok(())
+}
+
+fn update_package(
+    db: &mut Connection,
+    id: &str,
+    name: &str,
+    group: DocumentGroup,
+    package: Option<&Prototype>,
+    thumbnail: Option<String>,
+) -> Result<()> {
+    let tx = db.transaction().map_err(error)?;
+    let previous: Option<String> = tx
+        .query_row("SELECT project FROM prototypes WHERE id=?1", [id], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(error)?
+        .ok_or("原型已不存在")?;
+    let group = validate_group(&tx, group, previous.as_deref())?;
+    tx.execute(
+        "UPDATE prototypes SET name=?2,project=?3,iteration=?4,updated_at=unixepoch() WHERE id=?1",
+        params![id, document_name(name)?, group.project, group.iteration],
+    )
+    .map_err(error)?;
+    if let Some(package) = package {
+        let thumbnail = thumbnail.map(thumbnail_bytes).transpose()?;
+        tx.execute(
+            "UPDATE prototypes SET entry=?2,thumbnail=?3 WHERE id=?1",
+            params![id, package.entry, thumbnail],
+        )
+        .map_err(error)?;
+        tx.execute("DELETE FROM prototype_files WHERE prototype=?1", [id])
+            .map_err(error)?;
+        write_files(&tx, id, package)?;
+    }
+    tx.commit().map_err(error)
 }
 
 #[tauri::command]
@@ -146,18 +187,23 @@ pub async fn update_prototype(
     id: Uuid,
     name: String,
     group: DocumentGroup,
+    token: Option<String>,
+    thumbnail: Option<String>,
 ) -> Result<()> {
+    let package = token
+        .map(|key| app.state::<Preview>().get(&key))
+        .transpose()?;
     access(app, move |store| {
-        let id = id.to_string();
-        let previous: Option<String> = store.db.query_row("SELECT project FROM prototypes WHERE id=?1",
-            [&id], |row| row.get(0)).optional().map_err(error)?.ok_or("原型已不存在")?;
-        let group = validate_group(&store.db, group, previous.as_deref())?;
-        store.db.execute(
-            "UPDATE prototypes SET name=?2,project=?3,iteration=?4,updated_at=unixepoch() WHERE id=?1",
-            params![id, document_name(&name)?, group.project, group.iteration],
-        ).map_err(error)?;
-        Ok(())
-    }).await
+        update_package(
+            &mut store.db,
+            &id.to_string(),
+            &name,
+            group,
+            package.as_deref(),
+            thumbnail,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -310,6 +356,54 @@ pub async fn delete_prototype(app: tauri::AppHandle, id: Uuid) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_keeps_identity_and_rolls_back_invalid_thumbnail() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = crate::store::Store::open(temp.path().join("db/test.sqlite")).unwrap();
+        store
+            .db
+            .execute_batch(
+                "INSERT INTO prototypes (id,name,entry,project) VALUES ('id','旧','old.html','p');
+            INSERT INTO prototype_files VALUES ('id','old.html',x'01')",
+            )
+            .unwrap();
+        crate::library::refresh(&store, false).unwrap();
+        let folder = temp.path().join("原型/id");
+        assert!(folder.join("old.html").exists());
+        let package = Prototype {
+            entry: "new.html".into(),
+            files: [("new.html".into(), vec![10]), ("asset.js".into(), vec![20])].into(),
+        };
+        let replace = |db: &mut Connection, thumb: String| {
+            update_package(
+                db,
+                "id",
+                "新",
+                DocumentGroup {
+                    project: Some("p".into()),
+                    iteration: None,
+                },
+                Some(&package),
+                Some(thumb),
+            )
+        };
+        assert!(replace(&mut store.db, "invalid".into()).is_err());
+        assert_eq!(entry_path(&store.db, "id").unwrap(), "old.html");
+        replace(&mut store.db, STANDARD.encode([255, 216, 255, 42])).unwrap();
+        crate::library::refresh(&store, false).unwrap();
+        assert!(!folder.join("old.html").exists());
+        assert_eq!(fs::read(folder.join("asset.js")).unwrap(), [20]);
+        assert_eq!(entry_path(&store.db, "id").unwrap(), "new.html");
+        assert!(store
+            .db
+            .query_row(
+                "SELECT project='p' AND length(thumbnail)=4 FROM prototypes WHERE id='id'",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+    }
 
     #[test]
     fn archived_prototype_restores_relative_assets_without_overwriting_existing_preview() {

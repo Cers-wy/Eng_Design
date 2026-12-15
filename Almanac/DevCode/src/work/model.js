@@ -12,6 +12,10 @@ export const deleteWorkButton = record => button('work-delete:' + record.id,
   record.kind === 'task' ? '删除任务' : '删除需求', 'trash', { plain: true, danger: true });
 export const activeStatuses = store => store.all('status').filter(record => record.fields.enabled !== false);
 export const nameOf = (store, id) => store.get(id)?.fields.title || '';
+// Keep historical values in the form submission, but omit them from the picker.
+export const referenceChoices = (store, kind, current) => store.all(kind)
+  .filter(item => item.fields.enabled !== false || item.id === current)
+  .map(item => [item.id, item.fields.title, item.fields.enabled === false]);
 export const choices = (store, kind) => store.all(kind).map(record => [record.id, record.fields.title]);
 export const defaultStatus = store => activeStatuses(store).find(record => record.id === 'todo')?.id || activeStatuses(store)[0]?.id || '';
 export const shiftDay = (date, offset) => {

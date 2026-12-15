@@ -1,7 +1,7 @@
 
 import { button, checkbox, dialogButton, esc, field, icon, openModal, select } from '../core/ui.js';
 import { matches } from '../core/forms.js';
-import { choices, isDone, nameOf } from './model.js';
+import { choices, referenceChoices, isDone, nameOf } from './model.js';
 import { collectIterations, iterationKey, iterationPreference, iterationStages, updateMembership } from './iteration-model.js';
 import './iterations.css';
 
@@ -48,11 +48,11 @@ export function iterationWorkspace(store, {openDocument, goIterations, statusLab
  }
  function edit(item,origin,initial='plan') {
    const locked = Boolean(item);
-   if(!locked && !projects().length) throw new Error('请先在基础设置创建项目');
+   if(!locked && !referenceChoices(store,'project').length) throw new Error('请先在基础设置中创建或启用项目');
    const current = item ?? {project:'',version:'',stage:iterationStages.some(([id])=>id===initial)?initial:'plan',goal:'',start:'',end:'',members:[]};
    const unfinished=current.members.filter(record=>!isDone(record)).length;
    const projectField = locked ? field('项目','project-display',heading(current.project),'text','readonly') :
-     select('项目','project',current.project,[['','请选择'],...projects()],'required');
+     select('项目','project',current.project,[['','请选择'],...referenceChoices(store,'project')],'required');
    openModal(locked?'编辑迭代':'新建迭代', '<div class="form-grid">'+projectField+
      field('版本编号','version',current.version,'text',locked?'readonly':'required maxlength="50"')+
      select('版本阶段','stage',current.stage,iterationStages)+

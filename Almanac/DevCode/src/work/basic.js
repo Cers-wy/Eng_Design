@@ -31,7 +31,7 @@ export function basicSettings(store, redraw) {
       ${field('编码', 'code', data.code || '自动生成', 'text', 'readonly')}
       ${field('名称', 'title', data.title, 'text', 'required maxlength="50"')}
       <label class="field"><span>备注</span><textarea name="note" rows="3">${esc(data.note)}</textarea></label>
-      ${kind === 'status' ? checkbox('启用状态', 'enabled', data.enabled !== false) : ''}`, {
+      ${checkbox('启用状态', 'enabled', data.enabled !== false)}`, {
       origin, drawer: true, closeLabel: '取消', onClose: () => markSelected(undefined),
       actions: (record ? button('basic-remove', '删除' + label, 'trash', { plain: true }) : '') +
         button('submit-modal', '保存', 'save', { primary: true }),
@@ -42,7 +42,7 @@ export function basicSettings(store, redraw) {
       },
       async onSubmit(form, close) {
         const values = { ...data, title: form.elements.title.value.trim(), note: form.elements.note.value };
-        if (kind === 'status') values.enabled = form.elements.enabled.checked;
+        values.enabled = form.elements.enabled.checked;
         await store.save(kind, values, id);
         close();
       },
@@ -66,13 +66,15 @@ export function basicSettings(store, redraw) {
       const page = paginate(store.all(group).filter(item => matches(item, conditions, filter)), pages.get(group));
       pages.set(group, page.page);
       const rows = page.rows.map(({ id, fields }) => `
-        <button type="button" class="issue-row basic-row${selected === id ? ' is-selected' : ''}" data-action="basic-edit:${esc(id)}"
+        <div class="basic-entry"><button type="button" class="issue-row basic-row${selected === id ? ' is-selected' : ''}" data-action="basic-edit:${esc(id)}"
           aria-expanded="${selected === id}" aria-controls="modal" title="${esc(fields.title)}">
           <span class="basic-row-icon">${icon(glyph)}</span>
           <span class="basic-name"><span class="issue-title">${esc(fields.title)}</span>
             ${fields.enabled === false ? tag('已停用', 'amber') : ''}</span>
           <span class="basic-row-code">${esc(fields.code || '—')}</span>
-        </button>`).join('');
+        </button>
+        <button type="button" class="link-button basic-toggle" data-action="basic-toggle:${esc(id)}"
+          aria-label="${fields.enabled === false ? '启用' : '停用'}${esc(fields.title)}">${fields.enabled === false ? '启用' : '停用'}</button></div>`).join('');
       return `<div class="settings-layout basic-layout">
         <nav class="settings-nav" aria-label="基础设置分类">
           ${groups.map(([kind, name, groupIcon]) => `<button type="button" data-action="basic-group:${kind}" ${kind === group ? 'class="active" aria-current="true"' : ''}>${icon(groupIcon)}${name}</button>`).join('')}
@@ -85,6 +87,13 @@ export function basicSettings(store, redraw) {
       </div>`;
     },
     action(key, value, origin) {
+      if (key === 'basic-toggle') {
+        const record = store.get(value);
+        if (!record || record.kind !== group) return;
+        origin.disabled = true;
+        return store.save(group, { ...record.fields, enabled: record.fields.enabled === false }, value)
+          .finally(() => { origin.disabled = false; });
+      }
       if (key === 'basic-group' && group !== value && groups.some(([kind]) => kind === value)) {
         group = value;
         markSelected(undefined);

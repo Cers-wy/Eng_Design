@@ -4,7 +4,7 @@ import DOMPurify from 'dompurify';
 import { call, chooseFiles, readInput } from '../core/api.js';
 import { attachmentEditor, fileType } from '../core/forms.js';
 import { button, confirmDelete, dialogButton, esc, field, openModal, select, today } from '../core/ui.js';
-import { choices, defaultStatus, nameOf, priorities, stageFor, stages } from './model.js';
+import { referenceChoices, defaultStatus, nameOf, priorities, stageFor, stages } from './model.js';
 
 export const sanitizeDetails = html => DOMPurify.sanitize(html || '', {
   ALLOWED_TAGS: ['p', 'div', 'br', 'b', 'i', 'strong', 'em', 'u', 's', 'ul', 'ol', 'li', 'blockquote', 'a', 'img', 'span'],
@@ -218,8 +218,8 @@ export function editWork(store, { kind, record, status, start, direct = false, o
   const versioned = direct || !!existing.version;
   const hasLegacyTimes = requirement && (existing.startTime || existing.endTime);
   const attachments = attachmentEditor(record?.files);
-  const projects = choices(store, 'project');
-  const statuses = store.all('status').filter(item => item.fields.enabled !== false || item.id === existing.status).map(item => [item.id, item.fields.title]);
+  const projects = referenceChoices(store, 'project', existing.project);
+  const statuses = referenceChoices(store, 'status', existing.status);
   const converted = record && store.all('task').find(item => item.source === record.id);
   const dependencyOptions = store.all(kind).filter(item => item.id !== record?.id);
   const kindLabel = requirement ? '需求' : '任务';
@@ -227,7 +227,7 @@ export function editWork(store, { kind, record, status, start, direct = false, o
   const values = { priority: 'medium', owner: record ? '' : store.currentUser, status: status ?? (requirement ? '' : defaultStatus(store)), start, ...existing };
   const project = requirement && record && versioned ? field('项目','project-locked',nameOf(store,existing.project),'text','readonly') :
     select('项目', 'project', values.project, [['', '请选择'], ...projects], requirement ? 'required' : '');
-  const category = select('分类', 'category', values.category, [['', '无'], ...choices(store, 'category')]);
+  const category = select('分类', 'category', values.category, [['', '无'], ...referenceChoices(store, 'category', existing.category)]);
   const priority = select('优先级', 'priority', values.priority, priorities);
   const statusField = requirement && !versioned ? field('状态', 'pending-status', '待分配', 'text', 'readonly') :
     select('状态', 'status', values.status, requirement ? [['','未开始'],...stages] : [['', '未分类'], ...statuses]);

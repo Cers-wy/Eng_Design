@@ -34,6 +34,7 @@ impl Repository<'_> {
                 "GIT_CONFIG_GLOBAL",
                 if cfg!(windows) { "NUL" } else { "/dev/null" },
             )
+            .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env(
                 "GIT_CONFIG_COUNT",
@@ -64,26 +65,61 @@ impl Repository<'_> {
     }
 
     fn run(&self, args: &[&str], failure: &str) -> Result<String> {
-        let output = self
-            .command(args)
-            .output()
-            .map_err(|e| format!("{failure} · {}", error(e)))?;
-        if !output.status.success() {
-            return Err(failure.into());
+        // Only retry reads. A disconnected push may already have reached the server.
+        for attempt in 1..=2 {
+            let output = self
+                .command(args)
+                .output()
+                .map_err(|e| format!("{failure} · {}", error(e)))?;
+            if output.status.success() {
+                return Ok(String::from_utf8_lossy(&output.stdout).trim().into());
+            }
+            // Never log raw stderr: it may contain server messages or credentials.
+            let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+            let has = |words: &[&str]| words.iter().any(|word| stderr.contains(word));
+            let transient = has(&[
+                "timed out",
+                "connection reset",
+                "could not resolve",
+                "early eof",
+                "failed to connect",
+                "curl 92",
+                "error: 502",
+                "error: 503",
+                "error: 504",
+                "unexpected disconnect",
+            ]);
+            let reason = if has(&["couldn't find remote ref"]) {
+                "远端分支不存在"
+            } else if has(&["authentication failed", "403", "401", "permission denied"]) {
+                "身份验证或权限错误"
+            } else if has(&["certificate"]) {
+                "证书验证失败"
+            } else if has(&["rejected", "non-fast-forward"]) {
+                "远端拒绝更新"
+            } else if transient {
+                "网络连接异常"
+            } else {
+                "Git 命令失败"
+            };
+            let detail = format!(
+                "{} · {} · {} · 第{}次",
+                args[0], output.status, reason, attempt
+            );
+            eprintln!("EngDesign Git {detail}");
+            if attempt == 1 && transient && args[0] == "fetch" {
+                std::thread::sleep(std::time::Duration::from_millis(450));
+                continue;
+            }
+            return Err(format!("{failure}（{detail}）"));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().into())
+        unreachable!()
     }
 
     fn fetch(&self) -> Result<Option<String>> {
         self.run(&["init", "--quiet"], "无法初始化本地 Git 工作区")?;
-        let listed = self.run(
-            &["ls-remote", "--refs", self.remote, BRANCH],
-            "无法读取仓库，请检查仓库地址、网络和访问令牌",
-        )?;
-        if listed.is_empty() {
-            return Ok(None);
-        }
-        self.run(
+        // Fetch directly on the common path, avoiding an extra network round trip.
+        if let Err(err) = self.run(
             &[
                 "fetch",
                 "--quiet",
@@ -93,7 +129,19 @@ impl Repository<'_> {
                 BRANCH,
             ],
             "无法读取远端 main 分支",
-        )?;
+        ) {
+            if err.contains("远端分支不存在")
+                && self
+                    .run(
+                        &["ls-remote", "--refs", self.remote, BRANCH],
+                        "无法确认远端分支",
+                    )?
+                    .is_empty()
+            {
+                return Ok(None);
+            }
+            return Err(err);
+        }
         self.run(&["rev-parse", "FETCH_HEAD"], "远端版本无效")
             .map(Some)
     }
@@ -284,7 +332,7 @@ pub fn configure(store: &mut Store, remote: &str, token: &str) -> Result<()> {
     store.set_preference("gitRemote", serde_json::json!(url.as_str()))
 }
 
-pub fn synchronize(store: &mut Store, restore: bool) -> Result<()> {
+pub fn prepare(store: &Store, restore: bool) -> Result<Transfer> {
     let remote = store
         .preference("gitRemote")?
         .and_then(|value| value.as_str().map(str::to_owned))
@@ -302,16 +350,27 @@ pub fn synchronize(store: &mut Store, restore: bool) -> Result<()> {
             STANDARD.encode(format!("{username}:{}", token.trim()))
         )
     });
-    sync(store, url.as_str(), auth, "https", restore)
+    stage(store, url.as_str(), auth, "https", restore)
 }
 
-fn sync(
-    store: &mut Store,
+pub struct Transfer {
+    staging: tempfile::TempDir,
+    remote: String,
+    auth: Option<String>,
+    protocol: &'static str,
+    baseline: Option<String>,
+    restore: bool,
+    changes: u64,
+    path: std::path::PathBuf,
+}
+
+fn stage(
+    store: &Store,
     remote: &str,
     auth: Option<String>,
-    protocol: &str,
+    protocol: &'static str,
     restore: bool,
-) -> Result<()> {
+) -> Result<Transfer> {
     #[cfg(target_os = "windows")]
     let staging = tempfile::Builder::new()
         .prefix(".almanac-sync-")
@@ -319,49 +378,126 @@ fn sync(
         .map_err(error)?;
     #[cfg(not(target_os = "windows"))]
     let staging = tempfile::tempdir().map_err(error)?;
-    let repository = Repository {
-        directory: staging.path(),
-        remote,
+    let baseline = store
+        .preference(&format!("gitMainSnapshot:{remote}"))?
+        .and_then(|value| value.as_str().map(str::to_owned));
+    if !restore {
+        let data = staging.path().join(SNAPSHOT);
+        store.db.backup(MAIN_DB, &data, None).map_err(error)?;
+        if data.metadata().map_err(error)?.len() > SYNC_LIMIT {
+            return Err("快照含附件后超过 95 MB，无法通过当前 Git 同步".into());
+        }
+    }
+    Ok(Transfer {
+        staging,
+        remote: remote.to_owned(),
         auth,
         protocol,
-    };
-    let data = staging.path().join(SNAPSHOT);
-    let remote_head = repository.fetch()?;
-    let remote_blob = remote_head
-        .as_deref()
-        .map(|head| repository.snapshot_blob(head))
-        .transpose()?
-        .flatten();
-    let baseline_key = format!("gitMainSnapshot:{remote}");
-    let next = if restore {
-        let blob = remote_blob
-            .ok_or("main 分支还没有 EngDesign 快照，Space 的旧快照不会被当作 EngDesign 恢复")?;
-        repository.download(&blob, &data)?;
-        restore_snapshot(store, &data)?;
-        blob
-    } else {
-        let local_baseline = store
-            .preference(&baseline_key)?
-            .and_then(|value| value.as_str().map(str::to_string));
-        if remote_blob != local_baseline {
+        baseline,
+        restore,
+        changes: store.db.total_changes(),
+        path: store.path.clone(),
+    })
+}
+
+impl Transfer {
+    pub fn execute(&mut self) -> Result<String> {
+        let repository = Repository {
+            directory: self.staging.path(),
+            remote: &self.remote,
+            auth: self.auth.take(),
+            protocol: self.protocol,
+        };
+        let remote_head = repository.fetch()?;
+        let remote_blob = remote_head
+            .as_deref()
+            .map(|head| repository.snapshot_blob(head))
+            .transpose()?
+            .flatten();
+        if self.restore {
+            let blob = remote_blob
+                .ok_or("main 分支还没有 EngDesign 快照，Space 的旧快照不会被当作 EngDesign 恢复")?;
+            repository.download(&blob, &self.staging.path().join(SNAPSHOT))?;
+            return Ok(blob);
+        }
+        if remote_blob != self.baseline {
             return Err(
                 "远端已有新快照或快照已被移除，请先核对 main 分支。恢复前会自动保留本机快照。"
                     .into(),
             );
         }
-        store.db.backup(MAIN_DB, &data, None).map_err(error)?;
-        if data.metadata().map_err(error)?.len() > SYNC_LIMIT {
-            return Err("快照含附件后超过 95 MB，无法通过当前 Git 同步".into());
+        repository.upload(remote_head.as_deref())
+    }
+
+    pub fn finish(self, store: &mut Store, next: String) -> Result<()> {
+        if self.path != store.path {
+            return Err("数据目录已变化，请重新核对同步状态".into());
         }
-        repository.upload(remote_head.as_deref())?
-    };
-    store.set_preference(&baseline_key, serde_json::json!(next))?;
-    store.set_preference("gitRemote", serde_json::json!(remote))
+        if self.restore {
+            if self.changes != store.db.total_changes() {
+                return Err("下载期间本地数据已修改，已取消恢复，请核对后重试".into());
+            }
+            restore_snapshot(store, &self.staging.path().join(SNAPSHOT))?;
+            store.set_preference("gitRemote", serde_json::json!(self.remote))?;
+        }
+        store.set_preference(
+            &format!("gitMainSnapshot:{}", self.remote),
+            serde_json::json!(next),
+        )
+    }
+}
+
+#[cfg(test)]
+fn sync(
+    store: &mut Store,
+    remote: &str,
+    auth: Option<String>,
+    protocol: &'static str,
+    restore: bool,
+) -> Result<()> {
+    let mut job = stage(store, remote, auth, protocol, restore)?;
+    let next = job.execute()?;
+    job.finish(store, next)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_remote_allows_first_upload_and_restore_rejects_concurrent_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.git");
+        assert!(Command::new("git")
+            .args(["init", "--bare", "--quiet"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        let remote = Url::from_file_path(path).unwrap();
+        let mut store = Store::open(dir.path().join("db/data.sqlite")).unwrap();
+        let mut job = stage(&store, remote.as_str(), None, "file", false).unwrap();
+        let transfer = std::thread::spawn(move || {
+            let next = job.execute().unwrap();
+            (job, next)
+        });
+        store.snapshot_scope("tasks").unwrap();
+        store
+            .set_preference("note", serde_json::json!("本地修改"))
+            .unwrap();
+        let (job, next) = transfer.join().unwrap();
+        job.finish(&mut store, next).unwrap();
+        let mut restore = stage(&store, remote.as_str(), None, "file", true).unwrap();
+        let blob = restore.execute().unwrap();
+        store
+            .set_preference("note", serde_json::json!("禁止覆盖"))
+            .unwrap();
+        assert!(restore
+            .finish(&mut store, blob)
+            .unwrap_err()
+            .contains("已取消恢复"));
+        assert_eq!(store.preference("note").unwrap().unwrap(), "禁止覆盖");
+    }
 
     #[test]
     fn token_file_round_trip_is_local_and_not_in_snapshot() {
@@ -370,9 +506,17 @@ mod tests {
         assert!(configure(&mut store, "https://example.test/Ab.git", "  ").is_err());
         configure(&mut store, "https://example.test/Ab.git", " secret-1 ").unwrap();
         let remote = "https://example.test/Ab.git";
-        assert_eq!(token_preview(&store, remote, false).unwrap().as_deref(), Some("********"));
-        assert_eq!(token_preview(&store, remote, true).unwrap().as_deref(), Some("secret-1"));
-        assert!(token_preview(&store, "https://example.test/ab.git", true).unwrap().is_none());
+        assert_eq!(
+            token_preview(&store, remote, false).unwrap().as_deref(),
+            Some("********")
+        );
+        assert_eq!(
+            token_preview(&store, remote, true).unwrap().as_deref(),
+            Some("secret-1")
+        );
+        assert!(token_preview(&store, "https://example.test/ab.git", true)
+            .unwrap()
+            .is_none());
         let path = temp.path().join(TOKEN_FILE);
         assert!(path.is_file());
         #[cfg(unix)]

@@ -1,3 +1,4 @@
+import { skeleton } from '../core/skeleton.js';
 import { markdownTarget } from './links.js';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { call, chooseFiles, fileName } from '../core/api.js';
@@ -60,6 +61,7 @@ export function documentsWorkspace(store, links = {}) {
     <div class="document-context-menu" popover="manual" role="menu" aria-label="文档右键菜单">
       <button type="button" role="menuitem" data-document-command="rename" tabindex="-1">${icon('edit')}重命名</button>
       <button type="button" role="menuitem" data-document-command="folder" tabindex="-1">${icon('folder-open')}在文件夹中打开</button>
+      <button type="button" role="menuitem" data-document-command="convert" tabindex="-1">${icon('doc-gg-git-fork')}<span></span></button>
       <button type="button" role="menuitem" data-document-command="delete" tabindex="-1">${icon('trash')}删除</button>
     </div>
   </aside>
@@ -272,7 +274,7 @@ export function documentsWorkspace(store, links = {}) {
     if (url) return call('open_external_url', { url });
     if (!name || name === draft.name) return editorHost.jump(anchor);
     if (/\.html?$/i.test(name)) {
-      if (!draft.prototype || fileName(draft.prototype) !== name) throw new Error('请先关联此 HTML 原型');
+      if (draft.meeting || !draft.prototype || fileName(draft.prototype) !== name) throw new Error('请先关联此 HTML 原型');
       if (!prototypeOpen) await openPrototype();
       return;
     }
@@ -406,6 +408,7 @@ export function documentsWorkspace(store, links = {}) {
     const { signal } = controller;
     context = { entry, controller, origin: row };
     contextItems[1].disabled = !entries.some(item => item.id === id);
+    contextItems[2].querySelector('span').textContent = entry.meeting ? '转为 PRD' : '转为会议纪要';
     contextMenu.showPopover();
     const { width, height } = contextMenu.getBoundingClientRect();
     contextMenu.style.left = Math.max(8, Math.min(point.x, document.documentElement.clientWidth - width - 8)) + 'px';
@@ -477,6 +480,7 @@ export function documentsWorkspace(store, links = {}) {
     name.title = fileTitle;
     const group = draft?.group;
     action('iteration').hidden = !group?.iteration || !links.findIteration?.(group.project, group.iteration);
+    action('prototype').hidden = Boolean(draft?.meeting);
     action('group').hidden = Boolean(draft?.meeting);
     action('group').dataset.tooltip = group?.project
       ? '文档归属 · ' + projectName(group.project) + ' / ' + (group.iteration || '未分配迭代')
@@ -548,13 +552,14 @@ export function documentsWorkspace(store, links = {}) {
   function loadList() {
     if (listLoaded) return Promise.resolve();
     if (listLoad) return listLoad;
+    if (!entries.length && !draft) list.innerHTML = skeleton();
     const request = call('list_documents').then(items => {
       if (listLoad !== request) return;
       entries = items;
       listLoaded = true;
       paintList();
     }).catch(error => {
-      if (listLoad === request) throw error;
+      if (listLoad === request) { paintList(); throw error; }
     }).finally(() => {
       if (listLoad === request) listLoad = undefined;
     });
@@ -626,20 +631,22 @@ export function documentsWorkspace(store, links = {}) {
     const images = await Promise.all(pending.map(async ([assetName, data]) => ({
       name: assetName, data: (await dataUrl(data, imageType(assetName))).split(',')[1],
     })));
-    await call('save_document', { draft: { id: record.id, name: title, markdown,
+    const savedTitle = await call('save_document', { draft: { id: record.id, name: title, markdown,
+      meetingDay: record.autoName ? today() : null,
       images, group, meeting: Boolean(record.meeting), original: saved ?? null, prototypeToken } });
-    if (record.name === nameAtSave && nameAtSave !== title) {
-      record.name = title;
-      name.textContent = name.title = title;
+    record.autoName = false;
+    if (record.name === nameAtSave && nameAtSave !== savedTitle) {
+      record.name = savedTitle;
+      name.textContent = name.title = savedTitle;
     }
-    record.saved = { name: title, markdown, prototype, group };
+    record.saved = { name: savedTitle, markdown, prototype, group, meeting: Boolean(record.meeting) };
     if (record.prototypeToken === prototypeToken) record.prototypeToken = null;
     for (const [key, data] of pending) {
       record.images.add(key);
       if (record.pending.get(key) === data) record.pending.delete(key);
     }
     const previous = entries.find(item => item.id === record.id);
-    if (!previous || previous.name !== title || !sameGroup(previous.group ?? emptyGroup, group)) {
+    if (!previous || previous.name !== savedTitle || !sameGroup(previous.group ?? emptyGroup, group)) {
       entries = await call('list_documents');
       if (record.group === group) record.folder = entries.find(item => item.id === record.id)?.folder;
       const focused = list.contains(document.activeElement) ? document.activeElement.dataset.documentId : undefined;
@@ -744,6 +751,42 @@ export function documentsWorkspace(store, links = {}) {
     });
   }
 
+  async function convertDocument(entry, origin) {
+    if (draft?.id !== entry.id) await openDocument(entry.id);
+    if (draft?.id !== entry.id || !await allowChange()) return;
+    const record = draft;
+    const meeting = !record.meeting;
+    const group = groupFields(store, entries);
+    const warning = record.prototype ? '同时移除本文档保存的关联原型副本，原型库中的文件不受影响。' : '';
+    openModal(meeting ? '转为会议纪要' : '转为 PRD',
+      meeting ? '<p>保留文档名称和正文，解除项目与迭代归属。' + warning + '</p>' : group.html, {
+      origin, compact: true, closeLabel: '取消', onChange: group.onChange,
+      actions: dialogButton('submit-modal', '确认转换', { primary: true }),
+      async onSubmit(form, close) {
+        if (record !== draft || !await allowChange()) return;
+        const target = meeting ? emptyGroup : group.read(form);
+        await run(async () => {
+          await call('save_document', { draft: { id: record.id, name: record.name, markdown: record.markdown,
+            original: record.saved, images: [], group: target, meeting, prototypeToken: meeting ? '' : null } });
+          if (meeting) {
+            releasePrototype();
+            prototypeOpen = false;
+            record.prototype = null;
+          }
+          record.meeting = meeting;
+          record.group = target;
+          record.folder = entries.find(item => item.group?.project === target.project)?.folder;
+          record.saved = { ...record.saved, group: target, meeting, prototype: record.prototype };
+          entries = entries.map(item => item.id === record.id ? { ...item, group: target, meeting, folder: record.folder } : item);
+          expand(target);
+          paintList();
+          close();
+          focusDocument(record.id);
+        });
+      },
+    });
+  }
+
   contextMenu.addEventListener('click', event => {
     const item = event.target.closest('[data-document-command]');
     if (!item || !context || busy) return;
@@ -751,6 +794,7 @@ export function documentsWorkspace(store, links = {}) {
     const { entry, origin } = context;
     closeContext(true);
     if (item.dataset.documentCommand === 'rename') renameDocument(entry, origin);
+    else if (item.dataset.documentCommand === 'convert') report(convertDocument(entry, origin));
     else if (item.dataset.documentCommand === 'delete') deleteDocument(entry, origin);
     else report(run(async () => {
       await call('open_document_folder', { id: entry.id });
@@ -763,11 +807,23 @@ export function documentsWorkspace(store, links = {}) {
     if (id === draft?.id || busy) return;
     // Read without disabling the toolbar. Later clicks supersede slow reads.
     let stored;
+    const placeholder = !draft && find('.document-start');
+    const loading = placeholder && document.createElement('div');
+    if (loading) {
+      loading.innerHTML = skeleton();
+      placeholder.hidden = true;
+      placeholder.after(loading);
+    }
     try {
       stored = await call('read_document', { id });
     } catch (error) {
       if (request === openRequest) throw error;
       return;
+    } finally {
+      if (loading) {
+        loading.remove();
+        placeholder.hidden = Boolean(draft);
+      }
     }
     // Flush after the read so edits made while waiting are included.
     if (request !== openRequest || !await allowChange() || request !== openRequest || !root.isConnected) return;
@@ -897,6 +953,7 @@ export function documentsWorkspace(store, links = {}) {
   }
 
   async function openPrototype(origin) {
+    if (draft.meeting) return;
     if (!draft.prototype) return choosePrototype(origin);
     if (frame.hasAttribute('src')) prototypeOpen = !prototypeOpen;
     else await loadPrototype(draft);
@@ -958,20 +1015,10 @@ export function documentsWorkspace(store, links = {}) {
     openRequest++;
     if (key === 'meeting') {
       if (!await allowChange()) return;
-      const date = today();
-      openModal('新建会议纪要', field('会议主题', 'subject', '', 'text', 'required autofocus maxlength="120"') +
-        field('会议日期', 'date', date, 'date', 'required'), {
-        origin, compact: true, actions: dialogButton('submit-modal', '新建', { primary: true }),
-        async onSubmit(form, close) {
-          const day = form.elements.date.value, subject = form.elements.subject.value.trim();
-          if (/[\\/]/.test(subject)) throw new Error('会议主题不能包含路径分隔符');
-          if (!await allowChange()) return;
-          close();
-          selectDraft({ ...fresh(day + ' ' + subject + '.md', meetingTemplate.replace('2022-01-20', day)), meeting: true });
-          await save();
-          editorHost?.focus();
-        },
-      });
+      const day = today();
+      selectDraft({ ...fresh('会议纪要.md', meetingTemplate.replace('2022-01-20', day)), meeting: true, autoName: true });
+      await save();
+      editorHost?.focus();
       return;
     }
     if (key === 'new') return create();
@@ -984,6 +1031,7 @@ export function documentsWorkspace(store, links = {}) {
       requestAnimationFrame(alignTitleToDetail);
       return;
     }
+    if (draft?.meeting && ['group','prototype','bind','capture','unlink','iteration'].includes(key)) return;
     if (key === 'group') return editGroup(origin);
     if (key === 'iteration') {
       const group = draft?.group;
@@ -1074,6 +1122,7 @@ export function documentsWorkspace(store, links = {}) {
       if (draft?.id === id) return;
       if (entries.some(entry => entry.id === id)) return openDocument(id);
       if (!await allowChange()) return;
+      if (store.get(item.project)?.fields.enabled === false) throw new Error('该项目已停用，无法新建版本文档');
       const label = item.version.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
       const record = fresh(label + ' 版本需求.md', '# ' + label + ' 版本需求\n\n## 版本目标\n\n' + (item.goal || '') + '\n\n## 交付范围\n\n以该迭代中的关联需求为准。\n\n## 验收口径\n\n');
       record.id = id;

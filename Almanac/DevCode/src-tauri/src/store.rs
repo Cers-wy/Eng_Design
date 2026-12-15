@@ -201,6 +201,11 @@ fn validate_dependencies(db: &Connection, id: &str, kind: &str, fields: &Value) 
     Ok(())
 }
 
+fn disabled(db: &Connection, kind: &str, id: &str) -> Result<bool> {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE id=?1 AND kind=?2 AND json_extract(payload,'$.enabled')=0)",
+        params![id,kind],|row| row.get(0)).map_err(error)
+}
+
 fn validate(db: &Connection, id: &str, kind: &str, fields: &Value) -> Result<()> {
     let title = text(fields, "title").trim();
     let max = if kind == "invoice" { 250 } else { 50 };
@@ -705,8 +710,10 @@ impl Store {
         let new = save.id.is_none();
         let id = save.id.take().unwrap_or_else(|| Uuid::new_v4().to_string());
         let tx = self.db.transaction().map_err(error)?;
+        let mut previous = Value::Null;
         if !new {
-            let (old_kind, previous, _) = contents(&tx, &id)?;
+            let (old_kind, fields, _) = contents(&tx, &id)?;
+            previous = fields;
             if old_kind != save.kind {
                 return Err("记录类型不匹配".into());
             }
@@ -727,6 +734,18 @@ impl Store {
             save.fields["code"] = json!(format!("{prefix}-{}", id[..8].to_uppercase()));
         } else if save.kind == "invoice" {
             return Err("请先导入发票原件".into());
+        }
+        if matches!(save.kind.as_str(), "task" | "requirement") {
+            for key in ["project", "category", "status"] {
+                if key == "status" && save.kind == "requirement" {
+                    continue;
+                }
+                let value = text(&save.fields, key);
+                if !value.is_empty() && value != text(&previous, key) && disabled(&tx, key, value)?
+                {
+                    return Err("所选基础资料已停用，请重新选择".into());
+                }
+            }
         }
         validate(&tx, &id, &save.kind, &save.fields)?;
         if new {
@@ -944,7 +963,12 @@ impl Store {
         if let Some(id) = existing {
             return Ok(id);
         }
-        let mut data = json!({"status":"todo"});
+        let mut data = json!({"status": if disabled(&tx,"status","todo")? { "" } else { "todo" }});
+        for key in ["category", "project"] {
+            if disabled(&tx, key, text(&previous, key))? {
+                return Err("需求引用了已停用的项目或分类，请先启用或更改后再转为任务".into());
+            }
+        }
         for key in [
             "title",
             "description",

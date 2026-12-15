@@ -1,3 +1,4 @@
+import { skeleton } from './core/skeleton.js';
 import { call, chooseFiles, fileName } from './core/api.js';
 import { paginate, paginationControls } from './core/pagination.js';
 import { workspaceSearch } from './core/workspace-search.js';
@@ -95,11 +96,11 @@ export function prototypesWorkspace(store) {
       <button class="prototype-open" type="button" data-prototype-open="${esc(item.id)}" aria-label="打开原型 ${esc(item.name)}">
         ${view === 'cards' ? `<span class="prototype-cover" aria-hidden="true">${icon('image')}
           ${item.hasThumbnail ? '<img alt="" hidden>' : ''}</span>` : ''}
-        <span class="prototype-caption"><strong>${icon('file')}${esc(item.name)}</strong>
+        <span class="prototype-caption"><strong>${icon('file')}<span title="${esc(item.name)}">${esc(item.name)}</span></strong>
           <time datetime="${updated.toISOString()}">${formatDate.format(updated)}</time></span>
       </button>
       <div class="prototype-actions">
-        ${button('prototype-edit:' + item.id, '编辑名称与归属', 'edit', { plain: true })}
+        ${button('prototype-edit:' + item.id, '编辑原型', 'edit', { plain: true })}
         ${button('prototype-delete:' + item.id, '删除原型', 'trash', { plain: true })}
       </div>`;
     const image = node.querySelector('.prototype-cover img');
@@ -213,15 +214,46 @@ export function prototypesWorkspace(store) {
 
   function edit(item, origin) {
     const group = groupFields(store, entries, item.group);
-    openModal('编辑原型', field('原型名称', 'name', item.name, 'text', 'required maxlength="240" autofocus') + group.html, {
+    let replacement;
+    const win = openModal('编辑原型', field('原型名称', 'name', item.name, 'text', 'required maxlength="240" autofocus') + group.html +
+      '<div data-replacement></div>', {
       origin, compact: true, closeLabel: '取消', onChange: group.onChange,
-      actions: dialogButton('submit-modal', '保存', { primary: true }),
+      actions: dialogButton('replace-file', '替换 HTML 文件') + dialogButton('submit-modal', '保存', { primary: true }),
+      async onAction(key, form) {
+        if (key !== 'replace-file') return;
+        const [path] = await chooseFiles(['html', 'htm'], false, '选择替换原型');
+        if (!path) return;
+        replacement = await call('prepare_document_prototype', { path });
+        const submit = form.querySelector('button[type="submit"]');
+        submit.disabled = true;
+        const frame = document.createElement('iframe');
+        frame.className = 'prototype-upload-preview';
+        frame.title = '待替换原型';
+        frame.sandbox = 'allow-scripts';
+        frame.referrerPolicy = 'no-referrer';
+        frame.addEventListener('load', () => { submit.disabled = false; }, { once: true, signal: win.signal });
+        frame.src = prototypeUrl(replacement);
+        form.querySelector('[data-replacement]').replaceChildren(fileName(path), frame);
+      },
       async onSubmit(form, close) {
-        await call('update_prototype', { id: item.id, name: form.elements.name.value.trim(), group: group.read(form) });
+        let thumbnail;
+        if (replacement) {
+          const frame = form.querySelector('iframe');
+          frame.scrollIntoView({ block: 'nearest' });
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          try { thumbnail = await captureThumbnail(frame); }
+          catch { win.status('缩略图生成失败，正在保存原型'); }
+        }
+        await call('update_prototype', { id: item.id, name: form.elements.name.value.trim(), group: group.read(form),
+          token: replacement?.token, thumbnail });
         close();
         await refresh();
+        if (replacement && !thumbnail) say('文件已替换，缩略图暂不可用');
       },
     });
+    win.signal.addEventListener('abort', () => {
+      if (replacement) void call('release_document_prototype', { token: replacement.token }).catch(() => {});
+    }, { once: true });
   }
 
   function updateResults() {
@@ -250,7 +282,7 @@ export function prototypesWorkspace(store) {
       if (!mounted) {
         canvas.replaceChildren(root);
         viewTabs.before(searchBox);
-        results.textContent = '正在读取原型…';
+        results.innerHTML = skeleton();
         void refresh();
       } else if (changed && !load) render();
     },

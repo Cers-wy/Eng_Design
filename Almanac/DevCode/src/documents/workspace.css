@@ -962,6 +962,6 @@
 .document-context-menu button:focus-visible { outline: 1px solid var(--accent-indigo-bright); outline-offset: -1px; }
 .document-context-menu button[data-document-command="delete"] { color: var(--accent-rose); }
 .document-context-menu button:disabled { opacity: .45; cursor: default; }
-.document-list > .document-group + .document-group { margin-top: 14px; border-top: 1px solid var(--border-subtle); padding-top: 10px; }
+.document-list > .document-group + .document-group { margin-top: 14px; padding-top: 11px; }
 .document-group summary svg { width: 15px; height: 15px; flex: none; }
 .document-group-items { border-inline-start-color: var(--border-strong); }

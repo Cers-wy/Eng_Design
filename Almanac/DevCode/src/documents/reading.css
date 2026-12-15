@@ -40,7 +40,7 @@
     margin: 1.45em 0 .52em; border: 0; padding: 0; line-height: 1.36;
     font-weight: 650; letter-spacing: -.018em; text-wrap: pretty; color: var(--text-bright);
   }
-  & > :is(h1,h2,h3,h4,h5,h6)::before { content: none; }
+  & > :is(h1,h2,h3,h4,h5,h6)::before { content: none !important; }
   & h1 { font-size: 1.68em; }
   & h2 { font-size: 1.34em; }
   & h3 { font-size: 1.14em; }

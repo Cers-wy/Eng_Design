@@ -354,7 +354,7 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
           await call('git_sync', { restore });
           applied = true;
           if (restore) onRestore();
-          await store.loadIfActive('settings');
+          if (restore) await store.load(); else await store.loadIfActive('settings');
           gitOperation.message = '';
           say(restore ? '已从云端恢复数据和附件' : '已同步数据和附件');
         } catch (error) {

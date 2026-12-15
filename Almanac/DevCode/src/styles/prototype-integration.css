@@ -489,3 +489,23 @@
   .almanac-view .git-config { --git-label: 0px; --git-gap: 0px; }
   .almanac-view .git-config-fields .field { grid-template-columns: minmax(0, 1fr); }
 }
+
+#app .basic-entry { display: flex; align-items: center; }
+#app .basic-entry .basic-row { min-width: 0; flex: 1; }
+#app .basic-toggle { margin-right: 16px; white-space: nowrap; }
+.loading-skeleton { padding: 20px 5%; display: grid; gap: 18px; pointer-events: none; }
+.loading-skeleton > * { height: 14px; border-radius: 4px; background: currentColor; opacity: .08; }
+.loading-skeleton > div { width: 32%; height: 22px; margin-bottom: 6px; }
+.loading-skeleton > span:nth-child(3n) { width: 76%; }
+.loading-skeleton > span:nth-child(3n+1) { width: 88%; }
+#app .basic-entry .basic-toggle { width: 42px; flex: none; color: var(--text-muted); }
+#app .basic-entry .basic-toggle:hover { color: var(--brand-d); text-decoration: underline; }
+#app .basic-list .basic-list-columns { margin-inline-end: 58px; }
+#app .basic-name { min-width: 0; display: flex; align-items: center; gap: 6px; }
+#app .basic-name > .issue-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#app .basic-name > .tag { flex: none; }
+#app .invoice-footer [data-action="invoice-print"] {
+  padding: 5px 12px; border-radius: var(--radius-sm); white-space: nowrap;
+  background: var(--accent-indigo); color: white; font-weight: 600;
+}
+#app .invoice-footer [data-action="invoice-print"]:hover { filter: brightness(1.08); }

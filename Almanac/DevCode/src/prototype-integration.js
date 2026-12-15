@@ -1,3 +1,4 @@
+import { skeleton } from './core/skeleton.js';
 import './styles/prototype-integration.css';
 import 'virtual:scoped-legacy.css';
 import './styles/popovers.css';
@@ -52,8 +53,7 @@ export function bindAlmanac(ui) {
   const compactSidebar = matchMedia('(max-width: 680px)');
   const overviewModes = { narrow: false, wide: true };
   let ready = false;
-  let showLoading = false;
-  let loadingTimer;
+
   let error;
   let ganttDisconnect;
   let ganttPlan;
@@ -111,9 +111,7 @@ export function bindAlmanac(ui) {
   let attemptedScope;
   let pendingLoad;
   const store = createStore(() => {
-    clearTimeout(loadingTimer);
-    loadingTimer = undefined;
-    showLoading = false;
+
     const scope = store.scope;
     // Only materialize view-model wrappers for the active scope's actual consumers.
     state.tasks = scope === 'tasks'
@@ -246,20 +244,10 @@ export function bindAlmanac(ui) {
       if (target !== 'tasks' && !cachedTaskBoard) work.clearBoardItems();
     }
     attemptedScope = target;
-    ready = false;
-    showLoading = false;
-    clearTimeout(loadingTimer);
-    loadingTimer = setTimeout(() => {
-      if (!ready && !error && dataScope() === target) {
-        showLoading = true;
-        renderAll();
-      }
-    }, 120);
+    ready = store.scope === target && !error;
     error = undefined;
     const request = store.load().catch(problem => {
-      clearTimeout(loadingTimer);
-      loadingTimer = undefined;
-      if (pendingLoad === request && dataScope() === target) { error = problemText(problem); renderAll(); }
+      if (pendingLoad === request && dataScope() === target) { ready = false; error = problemText(problem); renderAll(); }
     });
     return pendingLoad = request;
   }
@@ -446,19 +434,15 @@ export function bindAlmanac(ui) {
     canvas.classList.toggle('json-canvas', ready && page === 'tools');
     canvas.removeAttribute('data-work-page');
     if (!ready) {
-      if (error || showLoading) {
-        canvas.innerHTML = `<div class="slot-page"><p role="status">${esc(error || '正在读取本地数据…')}</p>
-          ${error ? action('almanac-retry', '重新读取', 'reset') : ''}</div>`;
-      } else {
-        canvas.replaceChildren();
-      }
+      canvas.innerHTML = error ? `<div class="slot-page"><p role="alert">${esc(error)}</p>
+        ${action('almanac-retry', '重新读取', 'reset')}</div>` : skeleton();
       return true;
     }
     if (page === 'prototypes') {
       canvas.classList.add('almanac-view');
       if (prototypes) prototypes.mount(canvas, view, els.viewTabs);
       else {
-        canvas.innerHTML = '<p class="slot-page" role="status">正在读取原型…</p>';
+        canvas.innerHTML = skeleton();
         prototypesLoading ||= import('./prototypes.js').then(({ prototypesWorkspace }) => {
           prototypes = prototypesWorkspace(store);
           if (state.activeNav === 'prototypes') renderAll();
@@ -473,7 +457,7 @@ export function bindAlmanac(ui) {
     if (page === 'documents') {
       if (documents) documents.mount(canvas, locationLeft, themeToggle);
       else {
-        canvas.innerHTML = '<p class="slot-page" role="status">正在读取文档…</p>';
+        canvas.innerHTML = skeleton();
         documentsLoading ||= import('./documents/workspace.js').then(({ documentsWorkspace }) => {
           documents = documentsWorkspace(store, documentLinks);
           run(() => documents.installCloseGuard());
@@ -693,10 +677,12 @@ export function bindAlmanac(ui) {
       key.title = id;
     }
     if (selected.fields?._slimDescription) {
+      const description = els.detailDrawer.querySelector('.drawer-desc');
+      if (description) description.innerHTML = skeleton();
       void store.hydrate(id).then(full => {
-        if (state.selected?.id !== id || !full) return;
+        if (state.selected?.id !== id) return;
         const desc = els.detailDrawer.querySelector('.drawer-desc');
-        if (desc) desc.textContent = describeRecord(store, full).desc || desc.textContent;
+        if (desc) desc.textContent = full && !full.fields._slimDescription ? describeRecord(store, full).desc || '—' : '详情读取失败，请重新打开';
       });
     }
   }
@@ -869,6 +855,7 @@ export function bindAlmanac(ui) {
       wrapper.append(heading);
       canvas.insertAdjacentHTML('beforeend', `<footer class="invoice-footer">
         <span role="status" data-selected-invoices></span>
+        <button type="button" class="link-button" data-action="invoice-print" hidden>合并打印</button>
         <div class="invoice-progress" hidden><span role="status" data-recognition-progress></span>
           ${action('invoice-cancel', '取消剩余识别', 'close')}</div>
         <div data-invoice-pagination></div>
@@ -900,6 +887,7 @@ export function bindAlmanac(ui) {
     page.checked = checked > 0 && checked === checks.length;
     page.indeterminate = checked > 0 && checked < checks.length;
     canvas.querySelector('[data-selected-invoices]').textContent = `已选 ${selected} 张`;
+    canvas.querySelector('.invoice-footer [data-action="invoice-print"]').hidden = !selected;
   }
 
   function updateInvoiceProgress() {
@@ -991,9 +979,9 @@ export function bindAlmanac(ui) {
       return;
     }
     const kind = type === 'task' ? 'task' : 'requirement';
-    if (kind === 'requirement' && !store.all('project').length) {
+    if (kind === 'requirement' && !store.all('project').some(item => item.fields.enabled !== false)) {
       go('basic');
-      say('请先在基础设置创建项目');
+      say('请先在基础设置中创建或启用项目');
       return;
     }
     if (type === 'req') { dismissWorkDetail(); run(() => iterations.create(origin, status)); return; }

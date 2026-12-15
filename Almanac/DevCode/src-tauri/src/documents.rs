@@ -101,6 +101,8 @@ pub struct Image {
 
 #[derive(Deserialize, PartialEq)]
 struct SavedDocument {
+    #[serde(default)]
+    meeting: bool,
     name: String,
     markdown: String,
     prototype: Option<String>,
@@ -111,6 +113,7 @@ struct SavedDocument {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Draft {
+    meeting_day: Option<String>,
     #[serde(default)]
     meeting: bool,
     id: Uuid,
@@ -650,91 +653,250 @@ pub async fn open_document_folder(app: tauri::AppHandle, id: Uuid) -> Result<()>
     .await
 }
 
+fn meeting_name(db: &Connection, day: &str) -> Result<String> {
+    let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(error)?;
+    let prefix = format!("{date} 会议纪要");
+    let mut stmt = db
+        .prepare("SELECT name FROM documents JOIN meeting_notes ON document=id WHERE name LIKE ?1")
+        .map_err(error)?;
+    let names = stmt
+        .query_map([format!("{prefix}%")], |row| row.get::<_, String>(0))
+        .map_err(error)?;
+    let mut last = 0;
+    for name in names {
+        let name = name.map_err(error)?;
+        let suffix = name
+            .trim_end_matches(".md")
+            .strip_prefix(&prefix)
+            .unwrap_or("");
+        if suffix.len() >= 3 {
+            last = last.max(suffix.parse::<u32>().unwrap_or(0));
+        }
+    }
+    Ok(format!(
+        "{prefix}{:03}.md",
+        last.checked_add(1).ok_or("流水号超出范围")?
+    ))
+}
+
 #[tauri::command]
-pub async fn save_document(app: tauri::AppHandle, draft: Draft) -> Result<()> {
+pub async fn save_document(app: tauri::AppHandle, draft: Draft) -> Result<String> {
     let prototype = match draft.prototype_token.as_deref() {
         None | Some("") => None,
         Some(token) => Some(app.state::<Preview>().get(token)?),
     };
     access(app, move |store| {
-        let id = draft.id.to_string();
-        let name = document_name(&draft.name)?;
-        if draft.markdown.len() > TEXT_LIMIT {
-            return Err("文档内容超出大小限制".into());
+        persist_document(&mut store.db, draft, prototype)
+    })
+    .await
+}
+
+fn persist_document(
+    db: &mut Connection,
+    mut draft: Draft,
+    prototype: Option<Arc<Prototype>>,
+) -> Result<String> {
+    let id = draft.id.to_string();
+    if draft.meeting {
+        if prototype.is_some() {
+            return Err("会议纪要不支持关联原型".into());
         }
-        let tx = store.db.transaction().map_err(error)?;
-        let current = tx.query_row(
-            "SELECT d.name,d.markdown,d.prototype,g.project,g.iteration FROM documents d
+        draft.group = Some(DocumentGroup::default());
+    }
+    if draft.markdown.len() > TEXT_LIMIT {
+        return Err("文档内容超出大小限制".into());
+    }
+    let tx = db.transaction().map_err(error)?;
+    let name = match draft.meeting_day.as_deref() {
+        Some(day) if draft.meeting && draft.original.is_none() => meeting_name(&tx, day)?,
+        _ => document_name(&draft.name)?.to_owned(),
+    };
+    let current = tx.query_row(
+            "SELECT d.name,d.markdown,d.prototype,g.project,g.iteration,EXISTS(SELECT 1 FROM meeting_notes WHERE document=d.id) FROM documents d
              LEFT JOIN document_groups g ON g.document=d.id WHERE d.id=?1",
             [&id],
             |row| Ok(SavedDocument {
-                name: row.get(0)?, markdown: row.get(1)?, prototype: row.get(2)?,
+                meeting: row.get(5)?, name: row.get(0)?, markdown: row.get(1)?, prototype: row.get(2)?,
                 group: DocumentGroup::read(row, 3)?,
             }),
         ).optional().map_err(error)?;
-        if current != draft.original {
-            return Err("该文档已被其他操作修改或移除。当前更改已保留，请先复制需要保留的内容。".into());
-        }
-        tx.execute(
+    if current != draft.original {
+        return Err(
+            "该文档已被其他操作修改或移除。当前更改已保留，请先复制需要保留的内容。".into(),
+        );
+    }
+    tx.execute(
             "INSERT INTO documents (id,name,markdown) VALUES (?1,?2,?3)
             ON CONFLICT(id) DO UPDATE SET name=excluded.name,markdown=excluded.markdown,updated_at=unixepoch()",
             params![id, name, draft.markdown],
         ).map_err(error)?;
-        if draft.meeting {
-            tx.execute("INSERT OR IGNORE INTO meeting_notes VALUES(?1)",[&id]).map_err(error)?;
-        }
-        if let Some(mut group) = draft.group {
-            group.iteration = group.iteration.map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty());
-            if let Some(project) = &group.project {
-                let previous = current.as_ref().and_then(|item| item.group.project.as_ref());
-                if previous != Some(project) {
-                    let exists = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM records WHERE id=?1 AND kind='project')",
+    if draft.meeting {
+        tx.execute("INSERT OR IGNORE INTO meeting_notes VALUES(?1)", [&id])
+            .map_err(error)?;
+    } else {
+        tx.execute("DELETE FROM meeting_notes WHERE document=?1", [&id])
+            .map_err(error)?;
+    }
+    if let Some(mut group) = draft.group {
+        group.iteration = group
+            .iteration
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        if let Some(project) = &group.project {
+            let previous = current
+                .as_ref()
+                .and_then(|item| item.group.project.as_ref());
+            if previous != Some(project) {
+                let exists = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM records WHERE id=?1 AND kind='project' AND coalesce(json_extract(payload,'$.enabled'),1)<>0)",
                         [project], |row| row.get::<_, bool>(0),
                     ).map_err(error)?;
-                    if !exists { return Err("所选项目已不存在，请重新选择".into()); }
-                }
-            } else if group.iteration.is_some() {
-                return Err("请先选择项目，再填写迭代".into());
-            }
-            if group.iteration.as_ref().is_some_and(|value| value.chars().count() > 50 || value.contains(['\r', '\n'])) {
-                return Err("迭代名称不能超过 50 个字符".into());
-            }
-            if current.as_ref().map(|item| &item.group) != Some(&group) {
-                group.write(&tx, &id)?;
-                crate::library::folders(&tx)?;
-            }
-        }
-        if draft.prototype_token.is_some() {
-            tx.execute("DELETE FROM document_prototype_files WHERE document=?1", [&id]).map_err(error)?;
-            tx.execute("UPDATE documents SET prototype=?2 WHERE id=?1", params![id, prototype.as_ref().map(|item| &item.entry)]).map_err(error)?;
-            if let Some(prototype) = prototype {
-                for (path, data) in &prototype.files {
-                    tx.execute("INSERT INTO document_prototype_files VALUES (?1,?2,?3)", params![id, path, data]).map_err(error)?;
+                if !exists {
+                    return Err("所选项目已停用或不存在，请重新选择".into());
                 }
             }
+        } else if group.iteration.is_some() {
+            return Err("请先选择项目，再填写迭代".into());
         }
-        let mut total = 0;
-        for image in draft.images {
-            if !image_name(&image.name) || image.data.len() > ASSET_LIMIT.div_ceil(3) * 4 {
-                return Err("文档图片无效或超过大小限制".into());
-            }
-            let data = STANDARD.decode(image.data).map_err(error)?;
-            total += data.len();
-            if data.len() > ASSET_LIMIT || total > PACKAGE_LIMIT {
-                return Err("文档图片超过大小限制".into());
-            }
-            tx.execute("INSERT INTO document_assets VALUES (?1,?2,?3)
-                ON CONFLICT(document,name) DO NOTHING", params![id, image.name, data]).map_err(error)?;
+        if group
+            .iteration
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > 50 || value.contains(['\r', '\n']))
+        {
+            return Err("迭代名称不能超过 50 个字符".into());
         }
-        tx.commit().map_err(error)
-    }).await
+        if current.as_ref().map(|item| &item.group) != Some(&group) {
+            group.write(&tx, &id)?;
+            crate::library::folders(&tx)?;
+        }
+    }
+    if draft.prototype_token.is_some() {
+        tx.execute(
+            "DELETE FROM document_prototype_files WHERE document=?1",
+            [&id],
+        )
+        .map_err(error)?;
+        tx.execute(
+            "UPDATE documents SET prototype=?2 WHERE id=?1",
+            params![id, prototype.as_ref().map(|item| &item.entry)],
+        )
+        .map_err(error)?;
+        if let Some(prototype) = prototype {
+            for (path, data) in &prototype.files {
+                tx.execute(
+                    "INSERT INTO document_prototype_files VALUES (?1,?2,?3)",
+                    params![id, path, data],
+                )
+                .map_err(error)?;
+            }
+        }
+    }
+    let mut total = 0;
+    for image in draft.images {
+        if !image_name(&image.name) || image.data.len() > ASSET_LIMIT.div_ceil(3) * 4 {
+            return Err("文档图片无效或超过大小限制".into());
+        }
+        let data = STANDARD.decode(image.data).map_err(error)?;
+        total += data.len();
+        if data.len() > ASSET_LIMIT || total > PACKAGE_LIMIT {
+            return Err("文档图片超过大小限制".into());
+        }
+        tx.execute(
+            "INSERT INTO document_assets VALUES (?1,?2,?3)
+                ON CONFLICT(document,name) DO NOTHING",
+            params![id, image.name, data],
+        )
+        .map_err(error)?;
+    }
+    tx.commit().map_err(error)?;
+    Ok(name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meeting_sequences_and_conversion_move_copies_atomically() {
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = crate::store::Store::open(temp.path().join("db/test.sqlite")).unwrap();
+        let id = Uuid::new_v4();
+        let mut draft = json!({"id":id,"name":"会议纪要.md","meeting":true,"meetingDay":"2026-12-15","markdown":"# 记录","images":[]});
+        let save = |db: &mut Connection, value: &serde_json::Value| {
+            persist_document(db, serde_json::from_value(value.clone()).unwrap(), None)
+        };
+        let name = save(&mut store.db, &draft).unwrap();
+        assert_eq!(name, "2026-12-15 会议纪要001.md");
+        let mut other = draft.clone();
+        other["id"] = json!(Uuid::new_v4());
+        assert_eq!(
+            save(&mut store.db, &other).unwrap(),
+            "2026-12-15 会议纪要002.md"
+        );
+        assert_eq!(
+            meeting_name(&store.db, "2026-12-16").unwrap(),
+            "2026-12-16 会议纪要001.md"
+        );
+        crate::library::refresh(&store, false).unwrap();
+        let copy = temp.path().join("文档/会议纪要").join(&name);
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "# 记录");
+        store
+            .db
+            .execute(
+                "INSERT INTO records(id,kind,payload) VALUES('p','project',?1)",
+                [json!({"title":"合同","enabled":false}).to_string()],
+            )
+            .unwrap();
+        draft["original"] = json!({"meeting":true,"name":name,"markdown":"# 记录"});
+        draft["name"] = json!(name);
+        draft["meeting"] = json!(false);
+        draft["group"] = json!({"project":"p","iteration":"V1"});
+        assert!(save(&mut store.db, &draft).is_err());
+        store
+            .db
+            .execute(
+                "UPDATE records SET payload=json_set(payload,'$.enabled',1) WHERE id='p'",
+                [],
+            )
+            .unwrap();
+        save(&mut store.db, &draft).unwrap();
+        assert!(save(&mut store.db, &draft).is_err());
+        crate::library::refresh(&store, false).unwrap();
+        let prd = temp.path().join("文档/PRD/合同").join(&name);
+        assert!(!copy.exists() && prd.exists());
+        store
+            .db
+            .execute(
+                "UPDATE documents SET prototype='a.html' WHERE id=?1",
+                [id.to_string()],
+            )
+            .unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO document_prototype_files VALUES(?1,'a.html',x'01')",
+                [id.to_string()],
+            )
+            .unwrap();
+        draft["original"] =
+            json!({"name":name,"markdown":"# 记录","group":draft["group"],"prototype":"a.html"});
+        draft["meeting"] = json!(true);
+        draft["prototypeToken"] = json!("");
+        save(&mut store.db, &draft).unwrap();
+        crate::library::refresh(&store, false).unwrap();
+        assert!(copy.exists() && !prd.exists());
+        for table in ["document_groups", "document_prototype_files"] {
+            assert_eq!(
+                store
+                    .db
+                    .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+    }
 
     #[test]
     fn an_old_preview_release_cannot_clear_the_new_prototype() {

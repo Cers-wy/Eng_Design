@@ -319,7 +319,10 @@ async fn git_token_preview(
     if window.label() != "main" {
         return Err("请在主窗口查看配置".into());
     }
-    access(app, move |store| git_sync::token_preview(store, &remote, reveal)).await
+    access(app, move |store| {
+        git_sync::token_preview(store, &remote, reveal)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -332,14 +335,24 @@ async fn configure_git(app: tauri::AppHandle, remote: String, token: String) -> 
 
 #[tauri::command]
 async fn git_sync(app: tauri::AppHandle, restore: bool) -> Result<()> {
-    access(app, move |store| {
-        git_sync::synchronize(store, restore)?;
+    static SYNC: Mutex<()> = Mutex::new(());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _sync = SYNC.try_lock().map_err(|_| "已有同步或恢复操作正在进行")?;
+        let state = app.state::<AppStore>();
+        let mut job = {
+            let store = state.0.lock().map_err(error)?;
+            git_sync::prepare(&store, restore)?
+        };
+        let next = job.execute()?;
+        let mut store = state.0.lock().map_err(error)?;
+        job.finish(&mut store, next)?;
         if restore {
-            library::refresh(store, true)?;
+            library::refresh(&store, true)?;
         }
         Ok(())
     })
     .await
+    .map_err(error)?
 }
 
 #[tauri::command]
