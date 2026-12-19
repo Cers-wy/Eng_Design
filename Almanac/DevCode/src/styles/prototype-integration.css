@@ -23,8 +23,6 @@
 .almanac-light { --chrome-ink: #fff; }
 .almanac-view .slot-page { max-width: 1080px; padding: 24px; }
 .almanac-view .settings-page-shell { width: 100%; max-width: none; margin-inline: 0; }
-/* Reserve the same width even when WebKit ignores the gutter for a custom scrollbar. */
-#main-canvas:has(> [data-settings-workspace]) { overflow-y: scroll; scrollbar-gutter: stable; }
 .almanac-view .calendar-host { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 16px 20px; }
 #modal.almanac-dialog.nonmodal-drawer :is(.modal-head, .modal-foot) {
   flex: 0 0 var(--topbar-height);
@@ -323,23 +321,31 @@
 #app .sidebar:has(> .sidebar-settings) { display: grid; grid-template-rows: minmax(0, 1fr) auto; }
 #app .sidebar:has(> .sidebar-settings) > .sidebar-nav { min-height: 0; }
 #app .sidebar > .sidebar-settings { padding-top: 8px; margin-top: 8px; min-width: 0; }
-#app .sidebar { --nav-icon-size: 22px; padding-inline: 10px; overflow-x: clip; }
+#app .sidebar { --nav-icon-size: 20px; padding-inline: 10px; overflow-x: clip; }
 #app .sidebar-nav { padding-inline: 0; }
 #app .sidebar .nav-section { gap: 2px; }
-#app .sidebar :is(.nav-item, .nav-group > summary) {
-  justify-content: flex-start;
-}
-#app .sidebar :is(.nav-item, .nav-group > summary) { padding-inline: 7px; }
 #app .sidebar .nav-item {
+  justify-content: flex-start;
+  padding-inline: 8px;
   height: 36px;
   background: var(--nav-item-background);
   box-shadow: var(--nav-item-shadow);
 }
 #app.sidebar-collapsed .nav-item::before { content: none; }
-#app .sidebar :is(.nav-item > .ico, .nav-group > summary > .chev) {
+#app .sidebar .nav-group { margin-top: 12px; }
+#app .sidebar .nav-group > summary { padding-inline: 10px; justify-content: space-between; }
+#app .sidebar .nav-group > summary > .chev { width: 15px; height: 15px; }
+#app .sidebar .nav-item > .ico {
   width: var(--nav-icon-size); height: var(--nav-icon-size); flex: none; margin-inline: 0;
 }
-#app .sidebar .nav-group > summary > .chev { order: -1; }
+#app.sidebar-collapsed .sidebar .nav-item { justify-content: center; padding: 0; border-radius: 9px; }
+#app.sidebar-collapsed .sidebar .nav-group > summary { display: none; }
+#app.sidebar-collapsed .sidebar .nav-group { margin-top: 0; }
+#app.sidebar-collapsed .sidebar .nav-group::before {
+  content: ""; display: block; width: 20px; height: 1px; margin: 8px auto;
+  background: var(--border-edge);
+}
+#app.sidebar-collapsed .sidebar .nav-group-items { margin: 0; }
 #app .nav-item[aria-current="page"] > .ico { color: var(--text-bright); }
 #app .nav-item:focus-visible { outline-offset: -2px; }
 #app .location-icon > .ico { display: block; }
@@ -504,8 +510,15 @@
 #app .basic-name { min-width: 0; display: flex; align-items: center; gap: 6px; }
 #app .basic-name > .issue-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #app .basic-name > .tag { flex: none; }
-#app .invoice-footer [data-action="invoice-print"] {
-  padding: 5px 12px; border-radius: var(--radius-sm); white-space: nowrap;
-  background: var(--accent-indigo); color: white; font-weight: 600;
+.xlsx-fields { padding: 0; margin: 8px 0; max-height:min(342px,38vh); overflow:auto; }
+.xlsx-fields li { min-height:38px; display:flex; align-items:center; border-radius:6px; }
+.xlsx-fields li:hover,.xlsx-fields li.moving { background:var(--row-selected); }
+.xlsx-fields button { cursor:grab; touch-action:none; padding:6px 12px; color:var(--text-muted); font-size:18px; }
+#modal .xlsx-fields li > label {
+  display:flex; flex-direction:row; align-items:center; gap:10px; margin:0; padding:8px 4px;
+  font-size:var(--font-size-ui); color:var(--text-primary); flex:1; cursor:pointer;
 }
-#app .invoice-footer [data-action="invoice-print"]:hover { filter: brightness(1.08); }
+#modal .xlsx-fields label > input[type="checkbox"] {
+  appearance:auto; flex:none; width:16px; height:16px; min-height:0; margin:0; padding:0;
+  accent-color:var(--accent-indigo);
+}

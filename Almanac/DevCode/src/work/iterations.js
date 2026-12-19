@@ -1,7 +1,7 @@
 
-import { button, checkbox, dialogButton, esc, field, icon, openModal, select } from '../core/ui.js';
+import { today,toDate,button, dialogButton, esc, field, icon, openModal, select } from '../core/ui.js';
 import { matches } from '../core/forms.js';
-import { choices, referenceChoices, isDone, nameOf } from './model.js';
+import { shiftDay,choices, referenceChoices, isDone, nameOf } from './model.js';
 import { collectIterations, iterationKey, iterationPreference, iterationStages, updateMembership } from './iteration-model.js';
 import './iterations.css';
 
@@ -13,6 +13,7 @@ export function iterationWorkspace(store, {openDocument, goIterations, statusLab
      cachedRevision=store.revision;
      cachedPlans=plans;
      cachedItems=collectIterations(store.all('requirement'),plans);
+     for(const item of cachedItems)item.code=store.preferences.businessNumbers?.[item.key]||'';
    }
    return cachedItems;
  };
@@ -36,7 +37,7 @@ export function iterationWorkspace(store, {openDocument, goIterations, statusLab
  };
  function listFilters() {
   return [
-   {key:'title',label:'版本编号或目标',type:'text',test:(item,value)=>(item.version+' '+item.goal).toLowerCase().includes(value.toLowerCase())},
+   {key:'title',label:'版本编号或目标',type:'text',test:(item,value)=>(item.code+' '+item.version+' '+item.goal).toLowerCase().includes(value.toLowerCase())},
    {key:'project',label:'项目',choices:projects(),multiple:true,test:(item,value)=>item.project===value},
    {key:'stage',label:'版本阶段',choices:iterationStages,multiple:true,test:(item,value)=>item.stage===value}
   ];
@@ -46,20 +47,24 @@ export function iterationWorkspace(store, {openDocument, goIterations, statusLab
    const plans = (Array.isArray(saved)?saved:[]).filter(x=>iterationKey(x.project,x.version)!==iterationKey(meta.project,meta.version));
    return store.preference(iterationPreference,[...plans,meta]);
  }
- function edit(item,origin,initial='plan') {
+ function edit(item,origin,initial='plan',fromDetail=false) {
    const locked = Boolean(item);
-   if(!locked && !referenceChoices(store,'project').length) throw new Error('请先在基础设置中创建或启用项目');
+   let saved=false;
+   if(!locked && !referenceChoices(store,'project').length) throw new Error('请先在字典中创建或启用项目');
    const current = item ?? {project:'',version:'',stage:iterationStages.some(([id])=>id===initial)?initial:'plan',goal:'',start:'',end:'',members:[]};
-   const unfinished=current.members.filter(record=>!isDone(record)).length;
+
    const projectField = locked ? field('项目','project-display',heading(current.project),'text','readonly') :
      select('项目','project',current.project,[['','请选择'],...referenceChoices(store,'project')],'required');
    openModal(locked?'编辑迭代':'新建迭代', '<div class="form-grid">'+projectField+
      field('版本编号','version',current.version,'text',locked?'readonly':'required maxlength="50"')+
      select('版本阶段','stage',current.stage,iterationStages)+
      field('计划开始','start',current.start,'date')+field('计划上线','end',current.end,'date')+'</div>'+
-     field('版本目标','goal',current.goal,'text','maxlength="200"')+
-     (unfinished && current.stage!=='release' ? '<p class="muted">还有 '+unfinished+' 条需求未完成，若将版本推进到上线，请确认。</p>'+checkbox('确认仍推进到上线','ack',false) : ''), {
-     origin, closeLabel:'取消', actions:dialogButton('submit-modal','保存',{primary:true}),
+     field('版本目标','goal',current.goal,'text','maxlength="200"'), {
+     origin, drawer:true, replaceDrawer:fromDetail, closeLabel:fromDetail?'返回详情':'取消',
+     actions:button('submit-modal','保存','save',{primary:true}),
+     onClose(outside) {
+       if(fromDetail && !outside && origin?.isConnected && !saved) detail(item,origin,true);
+     },
      async onSubmit(form,close) {
       const read=k=>String(form.elements[k]?.value??'').trim();
       const project=locked?current.project:read('project');
@@ -68,10 +73,20 @@ export function iterationWorkspace(store, {openDocument, goIterations, statusLab
       if(!locked && (!project||!version)) throw new Error('请选择项目并填写版本编号');
       if(!locked && all().some(x=>x.key===iterationKey(project,version))) throw new Error('该项目已有同名版本');
       if(start && end && start>end) throw new Error('计划上线不能早于开始日期');
-      if(stage==='release' && unfinished && current.stage!=='release' && !form.elements.ack?.checked) throw new Error('请确认未完成需求后再推进到上线');
       await persist({project,version,stage,start,end,goal:read('goal')});
+      saved=true;
       close();
      }
+   });
+ }
+ function detail(item,origin,replaceDrawer=false) {
+   const rows = [['业务编号',item.code],['项目',heading(item.project)],['版本编号',item.version],
+     ['版本阶段',iterationStages.find(([id])=>id===item.stage)?.[1]],
+     ['计划开始',item.start],['计划上线',item.end],['版本目标',item.goal],['关联需求',item.members.length]];
+   openModal('迭代详情','<dl class="iteration-detail">'+rows.map(([label,value])=>
+     '<dt>'+label+'</dt><dd>'+esc(value === '' ? '未填写' : value)+'</dd>').join('')+'</dl>',{
+     origin,drawer:true,replaceDrawer,actions:button('edit-iteration','编辑迭代','edit',{primary:true}),
+     onAction(key){if(key==='edit-iteration') edit(item,origin,item.stage,true);}
    });
  }
  function assign(record,item,origin) {
@@ -123,7 +138,7 @@ export function iterationWorkspace(store, {openDocument, goIterations, statusLab
    const actions=controls('edit','编辑迭代','edit',item.key)+controls('doc','版本需求文档','file',item.key)+
      (item.stage!=='release'?controls('add','纳入需求','plus',item.key):'');
    const phase='<span class="tag-pill">'+esc(iterationStages.find(([key])=>key===item.stage)?.[1])+'</span>';
-   return '<article class="iteration-card"><header><strong title="'+esc(item.version)+'">'+esc(item.version)+'</strong>'+phase+'<div>'+actions+'</div></header>'+
+   return '<article class="iteration-card"><header><button type="button" class="link-button" data-action="iteration-detail:'+token(item.key)+'">'+esc(item.version)+'</button>'+phase+'<div>'+actions+'</div></header>'+
      (item.goal?'<p class="iteration-goal">'+esc(item.goal)+'</p>':'')+
      (item.start||item.end?'<p class="muted">'+esc(item.start||'未定')+' 至 '+esc(item.end||'未定')+'</p>':'')+
      '<details data-iteration-key="'+esc(item.key)+'"'+(expanded.has(item.key)?' open':'')+'><summary data-iteration-disclosure>版本需求 <span>'+item.members.length+'</span></summary>'+
@@ -131,6 +146,7 @@ export function iterationWorkspace(store, {openDocument, goIterations, statusLab
  }
  function boardCard(item) {
    const key=esc(token(item.key)), project=esc(heading(item.project)), version=esc(item.version);
+   if(!item.members.length) expanded.delete(item.key);
    const open=expanded.has(item.key), panelId='iteration-members-'+key;
    const date=esc(item.end||item.start);
    const dateTitle=item.start||item.end?esc('计划：'+(item.start||'未定')+' 至 '+(item.end||'未定')):'';
@@ -139,29 +155,51 @@ export function iterationWorkspace(store, {openDocument, goIterations, statusLab
    return `<div class="iteration-board-item">
      <article class="work-card iteration-card iteration-board-card" data-movable data-drag-id="${key}">
        <div class="card-project">${icon('folder')}<span class="project-name" title="${project}">${project}</span></div>
-       <div class="card-title"><button type="button" class="link-button" data-action="iteration-edit:${key}" aria-label="编辑迭代" title="${version}">${version}</button></div>
+       <div class="card-title"><button type="button" class="link-button" data-action="iteration-detail:${key}" aria-label="迭代详情 ${version}" title="${version}">${version}</button></div>
        <p class="card-summary" title="${esc(item.goal)}">${esc(item.goal)}</p>
        <div class="card-footer">
-         <button type="button" class="iteration-members-toggle" data-action="iteration-toggle:${key}" aria-expanded="${open}" aria-controls="${panelId}">${icon('chevron-down')}<span>需求 ${item.members.length}</span></button>
+         <button type="button" class="iteration-members-toggle" data-action="iteration-toggle:${key}" aria-expanded="${open}" aria-controls="${panelId}" ${item.members.length?"":"disabled"}>${icon('chevron-down')}<span>需求 ${item.members.length}</span></button>
          <time title="${dateTitle}">${date}</time>${actions}
        </div>
+       <div class="iteration-members-panel" id="${panelId}" role="region" aria-label="${version} 版本需求"${open?'':' hidden'}>${open?memberRows(item):''}</div>
      </article>
-     <div class="iteration-members-panel" id="${panelId}" role="region" aria-label="${version} 版本需求"${open?'':' hidden'}>${open?memberRows(item):''}</div>
    </div>`;
  }
  async function move(encoded,stage,origin) {
    const item=fromToken(encoded);
    if(!item||item.stage===stage||!iterationStages.some(([key])=>key===stage))return;
-   const {project,version,goal,start,end}=item;
-   const commit=()=>persist({project,version,goal,start,end,stage});
+   const commit=({project,version,goal,start,end})=>persist({project,version,goal,start,end,stage});
    const unfinished=item.members.filter(record=>!isDone(record)).length;
-   if(stage!=='release'||!unfinished)return commit();
+   if(stage!=='release'||!unfinished)return commit(item);
    openModal('移到上线阶段','<p id="modal-confirmation-message">还有 '+unfinished+' 条需求未完成。继续只会更新版本阶段，不会修改需求状态。</p>',{
-     origin,compact:true,confirmation:true,closeLabel:'取消',actions:dialogButton('submit-modal','确认上线',{primary:true}),
-     async onSubmit(form,close){await commit();close();}
+     origin,compact:true,confirmation:true,closeLabel:'取消',actions:dialogButton('submit-modal','仍然上线',{primary:true}),
+     async onSubmit(form,close){
+       const latest=fromToken(encoded);
+       if(!latest || latest.stage!==item.stage || latest.members.filter(record=>!isDone(record)).length!==unfinished)
+         throw new Error('迭代或需求状态已变化，请取消后重新拖动');
+       await commit(latest);
+       close();
+     }
    });
  }
  return {
+  timeline(filter) {
+    return all().filter(x=>matches(x,listFilters(),filter)).map(item=>{
+      const stage=iterationStages.find(([key])=>key===item.stage)[1];
+      const dated=item.start&&item.end&&item.start<=item.end;
+      return {id:token(item.key), title:stage+' · '+heading(item.project)+' · '+item.version,
+        project:item.project,stage,status:stage,release:item.version,
+        startDate:dated?item.start:'',endDate:dated?item.end:''};
+    });
+  },
+  async shift(id,days) {
+    const item=fromToken(id);
+    if(!item?.start||!item.end)return;
+    const {project,version,stage,goal}=item;
+    const start=today(shiftDay(toDate(item.start),days)),end=today(shiftDay(toDate(item.end),days));
+    if(!/^\d{4}-/.test(start)||!/^\d{4}-/.test(end)||start<'0001-01-01'||end<start)throw new Error('日期超出可用范围');
+    await persist({project,version,stage,goal,start,end});
+  },
   all,find,projectGroups,heading,listFilters,create:(origin,stage)=>edit(null,origin,stage),move,
   assign:(record,origin)=>assign(record,null,origin),
   locate(item) { locatedKey=item.key; expanded.add(item.key); },
@@ -200,6 +238,7 @@ export function iterationWorkspace(store, {openDocument, goIterations, statusLab
      origin.setAttribute('aria-expanded',String(open));
      return;
    }
+   if(command==='iteration-detail')return detail(item,origin);
    if(command==='iteration-edit')return edit(item,origin);
    if(command==='iteration-add')return assign(null,item,origin);
    if(command==='iteration-doc')return openDocument(item);

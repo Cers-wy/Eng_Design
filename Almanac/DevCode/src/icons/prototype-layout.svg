@@ -1,6 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="原型">
-  <path d="M12 2.5 20.5 7.25v9.5L12 21.5l-8.5-4.75v-9.5Z"/>
-  <g class="icon-accent" style="stroke:var(--almanac-icon-accent,currentColor)">
-    <path d="M12 7v5.25L7.4 15m4.6-2.75L16.6 15"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="48 48 928 928" fill="currentColor" stroke="none" role="img" aria-label="原型">
+  <path d="M229.589333 292.437333H853.333333V230.4H238.933333c-37.546667 0-68.266667 31.658667-68.266666 70.4v387.2H102.4V793.6h477.866667v-105.6H229.589333v-395.52z"/>
+  <path d="M887.466667 371.2c18.773333 0 34.133333 15.829333 34.133333 35.2v352c0 19.370667-15.36 35.2-34.133333 35.2H682.666667c-18.773333 0-34.133333-15.829333-34.133334-35.2v-352c0-19.370667 15.36-35.2 34.133334-35.2z m-24.405334 60.714667H704.426667v256.085333h158.592v-256.085333z"/>
 </svg>

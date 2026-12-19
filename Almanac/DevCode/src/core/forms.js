@@ -157,7 +157,7 @@ export function matches(record, definitions, filter) {
 }
 
 export const includes = (value, filter) => String(value ?? '').toLocaleLowerCase().includes(filter.toLocaleLowerCase());
-export const textFilter = (key, label) => ({ key, label, test: ({ fields }, value) => includes(fields[key], value) });
+export const textFilter = (key, label) => ({ key, label, test: ({ fields }, value) => includes(fields[key], value) || (key==='title' && includes(fields.code,value)) });
 export const exactFilter = (key, label, choices) => ({ key, label, choices, test: ({ fields }, value) => String(fields[key] ?? '') === value });
 export const rangeFilter = (key, label, fieldKey, type, boundary, convert = value => value) => ({
   key, label, type, attrs: type === 'number' ? 'step="0.01"' : '',

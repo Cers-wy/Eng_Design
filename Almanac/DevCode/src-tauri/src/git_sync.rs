@@ -1,4 +1,5 @@
 use crate::store::{error, restore_snapshot, Result, Store};
+use crate::{library, package};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rusqlite::MAIN_DB;
 use std::{
@@ -10,7 +11,8 @@ use std::{
 use tauri::Url;
 
 const BRANCH: &str = "refs/heads/main";
-const SNAPSHOT: &str = "almanac.sqlite";
+const SNAPSHOT: &str = "业务数据.sqlite";
+const TREE: &str = "EngDesign-data";
 const REMOTE_SNAPSHOT: &str = "almanac/almanac.sqlite";
 const SYNC_LIMIT: u64 = 95 * 1024 * 1024;
 
@@ -147,6 +149,18 @@ impl Repository<'_> {
     }
 
     fn snapshot_blob(&self, head: &str) -> Result<Option<String>> {
+        let tree = self.run(&["ls-tree", head, "--", TREE], "无法检查数据目录")?;
+        if !tree.is_empty() {
+            let parts: Vec<_> = tree.split_whitespace().collect();
+            if let ["040000", "tree", oid, TREE] = parts.as_slice() {
+                self.run(
+                    &["cat-file", "-e", &format!("{oid}:{}", package::LIST)],
+                    "数据目录已被占用或清单缺失",
+                )?;
+                return Ok(Some(format!("tree:{oid}")));
+            }
+            return Err("数据目录已被占用".into());
+        }
         let entry = self.run(
             &["ls-tree", head, "--", REMOTE_SNAPSHOT],
             "无法检查远端快照",
@@ -167,16 +181,47 @@ impl Repository<'_> {
         if let Some(base) = base {
             self.run(&["read-tree", base], "无法保留 main 分支的现有文件")?;
         }
-        let blob = self.run(&["hash-object", "-w", SNAPSHOT], "无法写入快照对象")?;
+        let base_dir = self.directory.join("stage");
+        let files = package::pack(&base_dir)?;
         self.run(
             &[
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &format!("100644,{blob},{REMOTE_SNAPSHOT}"),
+                "rm",
+                "--cached",
+                "-r",
+                "--ignore-unmatch",
+                "--",
+                TREE,
+                REMOTE_SNAPSHOT,
             ],
-            "无法登记快照文件",
+            "无法更新旧快照",
         )?;
+        for path in files.keys() {
+            if path.split('/').any(|v| v.eq_ignore_ascii_case(".git")) {
+                return Err("原型中存在 Git 内部路径".into());
+            }
+            if fs::metadata(base_dir.join(path)).map_err(error)?.len() > SYNC_LIMIT {
+                return Err(format!("单个文件超过 95 MB：{path}"));
+            }
+            let blob = self.run(
+                &[
+                    "hash-object",
+                    "--no-filters",
+                    "-w",
+                    "--",
+                    &format!("stage/{path}"),
+                ],
+                "无法写入业务文件",
+            )?;
+            self.run(
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("100644,{blob},{TREE}/{path}"),
+                ],
+                "无法登记业务文件",
+            )?;
+        }
         let tree = self.run(&["write-tree"], "无法创建快照目录")?;
         let mut args = vec!["commit-tree", &tree, "-m", "EngDesign 数据快照"];
         if let Some(base) = base {
@@ -192,13 +237,47 @@ impl Repository<'_> {
             ],
             "无法同步快照，仓库可能已更新或令牌缺少写入权限",
         )?;
-        Ok(blob)
+        Ok(format!(
+            "tree:{}",
+            self.run(
+                &["rev-parse", &format!("{tree}:{TREE}")],
+                "无法读取目录版本"
+            )?
+        ))
+    }
+
+    fn restore_tree(&self, oid: &str, output: &Path) -> Result<()> {
+        let manifest = self.directory.join("manifest");
+        self.download(&format!("{oid}:{}", package::LIST), &manifest)?;
+        let files: package::Files =
+            serde_json::from_slice(&fs::read(manifest).map_err(error)?).map_err(error)?;
+        if !files.contains_key(package::DB) {
+            return Err("快照缺少数据库".into());
+        }
+        let objects = self.directory.join("objects");
+        fs::create_dir(&objects).map_err(error)?;
+        for (name, hash) in files {
+            if name.split('/').any(|s| matches!(s, "" | "." | "..")) || name.contains([':', '\\']) {
+                return Err("快照路径无效".into());
+            }
+            let tmp = self.directory.join("resource");
+            self.download(&format!("{oid}:{name}"), &tmp)?;
+            if library::digest(&fs::read(&tmp).map_err(error)?) != hash {
+                return Err(format!("快照校验失败：{name}"));
+            }
+            if name == package::DB {
+                fs::rename(tmp, output).map_err(error)?;
+            } else if !objects.join(&hash).exists() {
+                fs::rename(tmp, objects.join(hash)).map_err(error)?;
+            }
+        }
+        package::unpack(output, &objects)
     }
 
     fn download(&self, target: &str, output: &Path) -> Result<()> {
         let raw_size = self.run(&["cat-file", "-s", target], "远端分支缺少 EngDesign 快照")?;
         let size = raw_size.parse::<u64>().map_err(error)?;
-        if size == 0 || size > SYNC_LIMIT {
+        if size > SYNC_LIMIT {
             return Err("远端快照过大或为空".into());
         }
         let mut child = self
@@ -382,11 +461,9 @@ fn stage(
         .preference(&format!("gitMainSnapshot:{remote}"))?
         .and_then(|value| value.as_str().map(str::to_owned));
     if !restore {
-        let data = staging.path().join(SNAPSHOT);
+        let data = staging.path().join("stage").join(package::DB);
+        fs::create_dir_all(data.parent().unwrap()).map_err(error)?;
         store.db.backup(MAIN_DB, &data, None).map_err(error)?;
-        if data.metadata().map_err(error)?.len() > SYNC_LIMIT {
-            return Err("快照含附件后超过 95 MB，无法通过当前 Git 同步".into());
-        }
     }
     Ok(Transfer {
         staging,
@@ -417,7 +494,24 @@ impl Transfer {
         if self.restore {
             let blob = remote_blob
                 .ok_or("main 分支还没有 EngDesign 快照，Space 的旧快照不会被当作 EngDesign 恢复")?;
-            repository.download(&blob, &self.staging.path().join(SNAPSHOT))?;
+            let path = self.staging.path().join(SNAPSHOT);
+            if let Some(oid) = blob.strip_prefix("tree:") {
+                repository.restore_tree(oid, &path)?;
+            } else {
+                repository.download(&blob, &path)?;
+            }
+            let check = rusqlite::Connection::open_with_flags(
+                &path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(error)?;
+            let valid:bool=check.query_row("SELECT (SELECT application_id FROM pragma_application_id)=1095519553 AND (SELECT user_version FROM pragma_user_version)=1",[],|r|r.get(0)).map_err(error)?;
+            if !valid {
+                return Err("远端快照格式不正确，已取消恢复".into());
+            }
+            drop(check);
+            let incoming = Store::open(path)?;
+            library::verify(&incoming.db)?;
             return Ok(blob);
         }
         if remote_blob != self.baseline {
@@ -574,6 +668,91 @@ mod tests {
     }
 
     #[test]
+    fn legacy_snapshot_upgrades_and_corrupt_new_asset_cannot_replace_local_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.git");
+        assert!(Command::new("git")
+            .args(["init", "--quiet", "--bare"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        let url = Url::from_file_path(path).unwrap();
+        let working = dir.path().join("work");
+        fs::create_dir_all(working.join("almanac")).unwrap();
+        let old = Store::open(working.join(REMOTE_SNAPSHOT)).unwrap();
+        old.db
+            .execute_batch(
+                "INSERT INTO documents(id,name,markdown) VALUES('id','说明.md','before')",
+            )
+            .unwrap();
+        drop(old);
+        let repo = Repository {
+            directory: &working,
+            remote: url.as_str(),
+            auth: None,
+            protocol: "file",
+        };
+        repo.run(&["init", "--quiet", "-b", "main"], "init")
+            .unwrap();
+        repo.run(&["add", REMOTE_SNAPSHOT], "add").unwrap();
+        repo.run(&["commit", "-qm", "legacy"], "commit").unwrap();
+        repo.run(&["push", "--quiet", url.as_str(), BRANCH], "seed")
+            .unwrap();
+        let mut local = Store::open(dir.path().join("local/db/data.sqlite")).unwrap();
+        sync(&mut local, url.as_str(), None, "file", true).unwrap();
+        assert_eq!(
+            local
+                .db
+                .query_row("SELECT markdown FROM documents", [], |r| r
+                    .get::<_, String>(0))
+                .unwrap(),
+            "before"
+        );
+        sync(&mut local, url.as_str(), None, "file", false).unwrap();
+        let head = repo.fetch().unwrap().unwrap();
+        repo.run(&["read-tree", &head], "index").unwrap();
+        fs::write(working.join("replacement"), "changed").unwrap();
+        let blob = repo
+            .run(&["hash-object", "-w", "replacement"], "blob")
+            .unwrap();
+        repo.run(
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("100644,{blob},{TREE}/文档/PRD/未分组/说明.md"),
+            ],
+            "change",
+        )
+        .unwrap();
+        let tree = repo.run(&["write-tree"], "tree").unwrap();
+        let commit = repo
+            .run(
+                &["commit-tree", &tree, "-p", &head, "-m", "change"],
+                "commit",
+            )
+            .unwrap();
+        repo.run(
+            &[
+                "push",
+                "--quiet",
+                url.as_str(),
+                &format!("{commit}:{BRANCH}"),
+            ],
+            "push",
+        )
+        .unwrap();
+        local
+            .set_preference("local", serde_json::json!("keep"))
+            .unwrap();
+        assert!(sync(&mut local, url.as_str(), None, "file", true)
+            .unwrap_err()
+            .contains("校验失败"));
+        assert_eq!(local.preference("local").unwrap().unwrap(), "keep");
+    }
+
+    #[test]
     fn git_sync_round_trip_and_conflict() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -634,6 +813,11 @@ mod tests {
         assert!(sync(&mut secondary, uri.as_str(), None, "file", true)
             .unwrap_err()
             .contains("还没有 EngDesign 快照"));
+        primary.db.execute_batch(r#"INSERT INTO prototypes(id,name,entry) VALUES('site','页面','index.html');
+        INSERT INTO prototype_files VALUES('site','index.html',CAST('<link href="assets/style.css">' AS BLOB)),('site','assets/style.css',x'6162');
+        INSERT INTO documents(id,name,markdown) VALUES('doc','评审.md','![图](almanac-images-doc/p.png)');
+        INSERT INTO document_assets VALUES('doc','p.png',x'616263');
+        INSERT INTO meeting_notes VALUES('doc');"#).unwrap();
         sync(&mut primary, uri.as_str(), None, "file", false).unwrap();
         let head = old.fetch().unwrap().unwrap();
         assert_eq!(
@@ -670,6 +854,25 @@ mod tests {
             )
             .unwrap();
         assert_eq!(attachment, b"attachment content");
+        assert_eq!(secondary.db.query_row("SELECT data FROM prototype_files WHERE prototype='site' AND path='assets/style.css'",[],|r|r.get::<_,Vec<u8>>(0)).unwrap(),b"ab");
+        assert_eq!(
+            secondary
+                .db
+                .query_row(
+                    "SELECT data FROM document_assets WHERE document='doc'",
+                    [],
+                    |r| r.get::<_, Vec<u8>>(0)
+                )
+                .unwrap(),
+            b"abc"
+        );
+        let md = old
+            .run(
+                &["show", &format!("{head}:{TREE}/文档/会议纪要/评审.md")],
+                "read meeting",
+            )
+            .unwrap();
+        assert!(md.contains("图片001.png") && !md.contains("almanac-images"));
         assert!(root.join("secondary/before-restore.sqlite").is_file());
         secondary
             .set_preference("note", serde_json::json!("更新的便签"))

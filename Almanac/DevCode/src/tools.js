@@ -23,7 +23,7 @@ function renderJsonTool(hasShellHistory) {
   `;
 }
 
-export function toolsWorkspace(redraw, { navigateTool } = {}) {
+export function toolsWorkspace(redraw, { navigateTool,number } = {}) {
   const isMac = navigator.platform.includes('Mac');
   let feedbackTimer;
   let selectedTool;
@@ -93,14 +93,14 @@ export function toolsWorkspace(redraw, { navigateTool } = {}) {
     },
     render() {
       const cards = catalog.map(({ key, title, description, glyph }) =>
-        `<button type="button" class="tool-card" data-action="tool-open:${esc(key)}"${key === selectedTool ? ' aria-current="true"' : ''}>
+        `<button type="button" class="tool-card" title="${esc(number?.(key)||title)}" data-action="tool-open:${esc(key)}"${key === selectedTool ? ' aria-current="true"' : ''}>
           ${icon(glyph)}<span><strong>${esc(title)}</strong><small>${esc(description)}</small></span>
         </button>`).join('');
-      if (!selectedTool) return `<section class="tool-catalog" aria-label="拓展工具目录">
+      if (!selectedTool) return `<section class="tool-catalog" aria-label="工具目录">
         <div class="tool-catalog-grid">${cards}</div>
       </section>`;
       return `<div class="tool-split">
-        <nav class="tool-rail" aria-label="拓展工具">
+        <nav class="tool-rail" aria-label="工具">
           <div class="tool-rail-list">${cards}</div>
         </nav>
         ${catalog.find(tool => tool.key === selectedTool)?.render(Boolean(navigateTool)) ?? ''}

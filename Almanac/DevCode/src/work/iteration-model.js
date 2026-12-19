@@ -43,3 +43,11 @@ export async function iterationDocumentId(project, version) {
   return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join('-');
 }
 
+
+export function iterationDocuments(entries, {project, version}, legacyId) {
+  const linked = entries.filter(entry => !entry.meeting && entry.group?.project === project &&
+    entry.group.iteration === version);
+  if (linked.length) return linked;
+  // A converted meeting or a document moved to another version no longer belongs here.
+  return entries.filter(entry => entry.id === legacyId && !entry.meeting && !entry.group?.project);
+}

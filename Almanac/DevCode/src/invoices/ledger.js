@@ -43,7 +43,7 @@ export function ledger(store, redraw, onProgress = redraw) {
       button('invoice-search', '筛选发票', 'filter', { plain: true, popup: 'dialog', expanded: false, pressed: !!Object.keys(filter).length }) +
       button('invoice-recognize', '识别选中发票', 'scan', { disabled: !count || !!queueState }) +
       button('invoice-delete', '删除选中发票', 'trash', { disabled: !count || !!queueState }) +
-      button('invoice-print', '合并打印', 'print', { plain: true }) + '</div></div>' +
+      button('invoice-print', '打印', 'print', { plain: true }) + '</div></div>' +
       (queueState ? `<div class="inline-status" role="status"><span>批量识别 ${queueState.done} / ${queueState.total}</span>
         <progress max="${queueState.total}" value="${queueState.done}"></progress>${button('invoice-cancel', '取消剩余识别', 'close')}</div>` : '') +
       (visible.length ? table([
@@ -88,6 +88,7 @@ export function ledger(store, redraw, onProgress = redraw) {
     get busy() { return Boolean(queue.active); },
     queueState() { return queue.active; },
     selected,
+    clearSelection(){selection.clear();},
     isSelected(id) { return selection.has(id); },
     select(ids, checked) {
       for (const id of ids) checked ? selection.add(id) : selection.delete(id);
@@ -117,6 +118,7 @@ export function ledger(store, redraw, onProgress = redraw) {
       if (key === 'invoice-search') openFilter(origin, '筛选发票', invoiceFilters, filter, next => { filter = next; page = 0; redraw(); });
       if (key === 'invoice-page') { page += Number(value); redraw(); }
       if (key === 'invoice-open') open(value, origin);
+      if (key === 'invoice-xlsx') (await import('./export-dialog.js')).exportDialog(selected(),origin,store);
       if (key === 'invoice-print') openPrint(selected());
       if (key === 'invoice-cancel') queue.cancel();
       if (key === 'invoice-recognize') await queue.run(selected());

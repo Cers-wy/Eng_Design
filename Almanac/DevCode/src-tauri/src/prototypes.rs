@@ -22,6 +22,7 @@ pub(crate) fn ensure_tables(db: &Connection) -> Result<()> {
             id TEXT PRIMARY KEY, name TEXT NOT NULL, entry TEXT NOT NULL, project TEXT, iteration TEXT,
             updated_at INTEGER NOT NULL DEFAULT (unixepoch()), thumbnail BLOB
         );
+        CREATE INDEX IF NOT EXISTS prototypes_updated_idx ON prototypes(updated_at);
         CREATE TABLE IF NOT EXISTS prototype_files (
             prototype TEXT NOT NULL REFERENCES prototypes(id) ON DELETE CASCADE,
             path TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(prototype,path)
@@ -32,6 +33,7 @@ pub(crate) fn ensure_tables(db: &Connection) -> Result<()> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrototypeSummary {
+    code: String,
     id: String,
     name: String,
     group: DocumentGroup,
@@ -40,18 +42,34 @@ pub struct PrototypeSummary {
 }
 
 #[tauri::command]
-pub async fn list_prototypes(app: tauri::AppHandle) -> Result<Vec<PrototypeSummary>> {
-    access(app, |store| {
-        let mut query = store
-            .db
-            .prepare(
-                "SELECT id,name,project,iteration,updated_at,thumbnail IS NOT NULL FROM prototypes
-             ORDER BY updated_at DESC, rowid DESC",
-            )
-            .map_err(error)?;
+pub async fn list_prototypes(
+    app: tauri::AppHandle,
+    offset: Option<u32>,
+    grouped: Option<bool>,
+) -> Result<serde_json::Value> {
+    access(app, move |store| {
+        let offset = offset.unwrap_or_default();
+        let total: i64 = store.db.query_row("SELECT count(*) FROM prototypes", [], |r|r.get(0)).map_err(error)?;
+        // Rank projects by their newest entry, then retain newest-first order inside each.
+        let sql = if grouped.unwrap_or(false) {
+            "WITH ranked AS (
+                SELECT rowid AS rid, project, row_number() OVER (ORDER BY updated_at DESC,rowid DESC) AS pos FROM prototypes
+             ), ordered AS (
+                SELECT rid,pos,min(pos) OVER (PARTITION BY project) AS first_pos FROM ranked ORDER BY first_pos,pos LIMIT 20 OFFSET ?1
+             )
+             SELECT id,name,project,iteration,updated_at,thumbnail IS NOT NULL,
+                (SELECT code FROM business_numbers WHERE entity=prototypes.id AND prefix='YX')
+             FROM ordered CROSS JOIN prototypes ON prototypes.rowid=ordered.rid ORDER BY first_pos,pos"
+        } else {
+            "SELECT id,name,project,iteration,updated_at,thumbnail IS NOT NULL,
+                (SELECT code FROM business_numbers WHERE entity=prototypes.id AND prefix='YX')
+             FROM prototypes ORDER BY updated_at DESC, rowid DESC LIMIT 20 OFFSET ?1"
+        };
+        let mut query = store.db.prepare(sql).map_err(error)?;
         let rows = query
-            .query_map([], |row| {
+            .query_map([offset], |row| {
                 Ok(PrototypeSummary {
+                    code:row.get(6)?,
                     id: row.get(0)?,
                     name: row.get(1)?,
                     group: DocumentGroup::read(row, 2)?,
@@ -60,7 +78,8 @@ pub async fn list_prototypes(app: tauri::AppHandle) -> Result<Vec<PrototypeSumma
                 })
             })
             .map_err(error)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(error)
+        let records = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(error)?;
+        Ok(serde_json::json!({"records":records,"total":total}))
     })
     .await
 }
@@ -207,19 +226,63 @@ pub async fn update_prototype(
 }
 
 #[tauri::command]
-pub async fn prototype_thumbnail(app: tauri::AppHandle, id: Uuid) -> Result<Response> {
-    access(app, move |store| {
-        let bytes = store
+pub async fn prototype_thumbnail(
+    app: tauri::AppHandle,
+    id: Uuid,
+    max_edge: Option<u32>,
+) -> Result<Response> {
+    let bytes = access(app, move |store| {
+        store
             .db
             .query_row(
                 "SELECT thumbnail FROM prototypes WHERE id=?1 AND thumbnail IS NOT NULL",
                 [id.to_string()],
                 |row| row.get::<_, Vec<u8>>(0),
             )
-            .map_err(error)?;
-        Ok(Response::new(bytes))
+            .map_err(error)
     })
-    .await
+    .await?;
+    // Do not hold the library mutex while ImageIO decodes a card.
+    #[cfg(target_os = "macos")]
+    if let Some(edge @ (320 | 480)) = max_edge {
+        return tauri::async_runtime::spawn_blocking(move || {
+            Response::new(display_thumbnail(bytes, edge))
+        })
+        .await
+        .map_err(error);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = max_edge;
+    Ok(Response::new(bytes))
+}
+
+#[cfg(target_os = "macos")]
+fn display_thumbnail(original: Vec<u8>, edge: u32) -> Vec<u8> {
+    extern "C" {
+        fn almanac_thumbnail(
+            data: *const u8,
+            length: usize,
+            edge: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> usize;
+    }
+    let mut output = vec![0; 512 * 1024];
+    // ImageIO returns zero for small, unsupported or unreadable images.
+    let size = unsafe {
+        almanac_thumbnail(
+            original.as_ptr(),
+            original.len(),
+            edge,
+            output.as_mut_ptr(),
+            output.len(),
+        )
+    };
+    if size == 0 {
+        return original;
+    }
+    output.truncate(size);
+    output
 }
 
 fn entry_path(db: &Connection, id: &str) -> Result<String> {
@@ -264,6 +327,57 @@ fn safe_path(root: &Path, file: &str) -> Result<PathBuf> {
     Ok(root.join(path))
 }
 
+// Restoring another library can reuse the same monthly sequence.
+fn preview_folder(root: &Path, id: &str, code: &str) -> Result<PathBuf> {
+    if code.len() != 12 || !code.starts_with("YX") || !code[2..].bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("原型编号无效".into());
+    }
+    Ok(root.join(format!(
+        "原型 {code}-{}",
+        &crate::library::digest(id.as_bytes())[..8]
+    )))
+}
+
+pub fn migrate_previews(db: &Connection, parent: &Path) -> Result<()> {
+    let root = parent.join("prototype-previews");
+    if !fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    let mut stmt = db
+        .prepare(
+            "SELECT id,code FROM prototypes JOIN business_numbers ON entity=id WHERE prefix='YX'",
+        )
+        .map_err(error)?;
+    let mut rows = stmt.query([]).map_err(error)?;
+    while let Some(row) = rows.next().map_err(error)? {
+        let id: String = row.get(0).map_err(error)?;
+        if Uuid::parse_str(&id).is_err() {
+            continue;
+        }
+        let old = root.join(&id);
+        if fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
+            let new = preview_folder(&root, &id, &row.get::<_, String>(1).map_err(error)?)?;
+            if matches!(fs::symlink_metadata(&new),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+            {
+                fs::rename(old, new).map_err(error)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cache_path(db: &Connection, root: &Path, id: &str) -> Result<PathBuf> {
+    let code: String = db
+        .query_row(
+            "SELECT code FROM business_numbers WHERE entity=?1 AND prefix='YX'",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(error)?;
+    preview_folder(root, id, &code)
+}
+
 fn materialize(db: &Connection, root: &Path, id: &str, entry: &str) -> Result<PathBuf> {
     fs::create_dir_all(root).map_err(error)?;
     if !fs::symlink_metadata(root)
@@ -273,7 +387,7 @@ fn materialize(db: &Connection, root: &Path, id: &str, entry: &str) -> Result<Pa
     {
         return Err("原型预览目录无效".into());
     }
-    let folder = root.join(id);
+    let folder = cache_path(db, root, id)?;
     let target = safe_path(&folder, entry)?;
     if let Ok(metadata) = fs::symlink_metadata(&folder) {
         if !metadata.file_type().is_dir()
@@ -283,7 +397,7 @@ fn materialize(db: &Connection, root: &Path, id: &str, entry: &str) -> Result<Pa
         }
         return Ok(target);
     }
-    let staging = root.join(Uuid::new_v4().to_string());
+    let staging = folder.with_extension("生成中");
     fs::create_dir(&staging).map_err(error)?;
     let result = (|| {
         let mut query = db
@@ -346,7 +460,13 @@ pub async fn delete_prototype(app: tauri::AppHandle, id: Uuid) -> Result<()> {
             return Err("原型已不存在".into());
         }
         if let Some(parent) = store.path.parent() {
-            let _ = fs::remove_dir_all(parent.join("prototype-previews").join(id));
+            let root = parent.join("prototype-previews");
+            if fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+                if let Ok(folder) = cache_path(&store.db, &root, &id) {
+                    let _ = fs::remove_dir_all(folder);
+                }
+                let _ = fs::remove_dir_all(root.join(id));
+            }
         }
         Ok(())
     })
@@ -356,6 +476,17 @@ pub async fn delete_prototype(app: tauri::AppHandle, id: Uuid) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn display_copy_keeps_small_images_and_falls_back_on_invalid_input() {
+        let original = include_bytes!("../icons/icon.png").to_vec();
+        assert_eq!(display_thumbnail(original.clone(), 512), original);
+        let scaled = display_thumbnail(original.clone(), 320);
+        assert_ne!(scaled, original);
+        assert_eq!(display_thumbnail(scaled.clone(), 320), scaled);
+        assert_eq!(display_thumbnail(vec![1, 2], 320), [1, 2]);
+    }
 
     #[test]
     fn replacement_keeps_identity_and_rolls_back_invalid_thumbnail() {
@@ -369,7 +500,15 @@ mod tests {
             )
             .unwrap();
         crate::library::refresh(&store, false).unwrap();
-        let folder = temp.path().join("原型/id");
+        let code: String = store
+            .db
+            .query_row(
+                "SELECT code FROM business_numbers WHERE entity='id'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let folder = temp.path().join(format!("原型/未分组/旧 ({code})"));
         assert!(folder.join("old.html").exists());
         let package = Prototype {
             entry: "new.html".into(),
@@ -393,7 +532,8 @@ mod tests {
         replace(&mut store.db, STANDARD.encode([255, 216, 255, 42])).unwrap();
         crate::library::refresh(&store, false).unwrap();
         assert!(!folder.join("old.html").exists());
-        assert_eq!(fs::read(folder.join("asset.js")).unwrap(), [20]);
+        let next = temp.path().join(format!("原型/未分组/新 ({code})"));
+        assert_eq!(fs::read(next.join("asset.js")).unwrap(), [20]);
         assert_eq!(entry_path(&store.db, "id").unwrap(), "new.html");
         assert!(store
             .db
@@ -429,8 +569,10 @@ mod tests {
             .unwrap();
         }
         let directory = tempfile::tempdir().unwrap();
+        db.execute_batch("CREATE TABLE business_numbers(entity TEXT,prefix TEXT,code TEXT); INSERT INTO business_numbers VALUES('example','YX','YX2026120001');").unwrap();
         let target = materialize(&db, directory.path(), "example", "index.html").unwrap();
         assert!(target.is_file());
+        assert!(target.to_string_lossy().contains("YX2026120001"));
         assert_eq!(
             fs::read(target.with_file_name("assets").join("app.css")).unwrap(),
             b"body { color: navy }"
@@ -449,4 +591,33 @@ mod tests {
             .unwrap();
         assert_eq!(count, 0);
     }
+}
+
+#[test]
+fn migrate_preview_preserves_files_and_never_merges_conflicts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("prototype-previews");
+    let id = Uuid::new_v4().to_string();
+    let old = root.join(&id);
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("index.html"), "original").unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE prototypes(id TEXT);CREATE TABLE business_numbers(entity TEXT,code TEXT,prefix TEXT);").unwrap();
+    db.execute("INSERT INTO prototypes VALUES(?1)", [&id])
+        .unwrap();
+    db.execute(
+        "INSERT INTO business_numbers VALUES(?1,'YX2026120001','YX')",
+        [&id],
+    )
+    .unwrap();
+    migrate_previews(&db, temp.path()).unwrap();
+    assert!(!old.exists());
+    let new = cache_path(&db, &root, &id).unwrap();
+    fs::create_dir(&old).unwrap();
+    migrate_previews(&db, temp.path()).unwrap();
+    assert!(old.exists());
+    assert_eq!(
+        fs::read_to_string(new.join("index.html")).unwrap(),
+        "original"
+    );
 }

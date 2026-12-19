@@ -965,3 +965,14 @@
 .document-list > .document-group + .document-group { margin-top: 14px; padding-top: 11px; }
 .document-group summary svg { width: 15px; height: 15px; flex: none; }
 .document-group-items { border-inline-start-color: var(--border-strong); }
+
+.document-list:not([data-drag-section]) [data-empty-target] { display:none; }
+.document-list[data-drag-section], .document-row { user-select:none; }
+.document-list .document-group.is-drop-target > summary {
+  background:var(--bg-active); outline:1px solid var(--brand); outline-offset:-1px;
+}
+.document-drag-preview {
+  position:fixed; inset:0 auto auto 0; z-index:9999; pointer-events:none;
+  max-width:240px; padding:6px 10px; border-radius:6px; overflow:hidden;
+  text-overflow:ellipsis; white-space:nowrap; background:var(--brand); color:white;
+}

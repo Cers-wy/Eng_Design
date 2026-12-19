@@ -1,5 +1,5 @@
 import { openFilter, matches, textFilter } from '../core/forms.js';
-import { paginate, paginationControls } from '../core/pagination.js';
+import { PAGE_SIZE, paginate, paginationControls } from '../core/pagination.js';
 import { button, checkbox, confirmDelete, esc, field, icon, openModal, tag } from '../core/ui.js';
 
 const groups = [['project', '项目', 'folder'], ['status', '任务状态', 'task'], ['category', '任务分类', 'sliders']];
@@ -51,6 +51,8 @@ export function basicSettings(store, redraw) {
   }
 
   return {
+    get page() { return pages.get(group) ?? 0; },
+    get group() { return group; },
     get label() { return current()[1]; },
     get keyword() { return activeFilter().title || ''; },
     get hasMoreFilters() { return Boolean(activeFilter().code); },
@@ -63,7 +65,7 @@ export function basicSettings(store, redraw) {
     render() {
       const [, label, glyph] = current();
       const filter = activeFilter();
-      const page = paginate(store.all(group).filter(item => matches(item, conditions, filter)), pages.get(group));
+      const page = paginate(store.all(group).filter(item => matches(item, conditions, filter)), pages.get(group), store.hasMore ? store.total : undefined);
       pages.set(group, page.page);
       const rows = page.rows.map(({ id, fields }) => `
         <div class="basic-entry"><button type="button" class="issue-row basic-row${selected === id ? ' is-selected' : ''}" data-action="basic-edit:${esc(id)}"
@@ -76,7 +78,7 @@ export function basicSettings(store, redraw) {
         <button type="button" class="link-button basic-toggle" data-action="basic-toggle:${esc(id)}"
           aria-label="${fields.enabled === false ? '启用' : '停用'}${esc(fields.title)}">${fields.enabled === false ? '启用' : '停用'}</button></div>`).join('');
       return `<div class="settings-layout basic-layout">
-        <nav class="settings-nav" aria-label="基础设置分类">
+        <nav class="settings-nav" aria-label="字典分类">
           ${groups.map(([kind, name, groupIcon]) => `<button type="button" data-action="basic-group:${kind}" ${kind === group ? 'class="active" aria-current="true"' : ''}>${icon(groupIcon)}${name}</button>`).join('')}
         </nav>
         <section class="list-view basic-list" data-basic-group="${group}" aria-label="${label}资料列表">
@@ -109,7 +111,13 @@ export function basicSettings(store, redraw) {
       }
       if (key === 'basic-page') {
         const [kind, delta] = value.split(':');
-        pages.set(kind, (pages.get(kind) || 0) + Number(delta));
+        const next = (pages.get(kind) || 0) + Number(delta);
+        if (store.hasMore && next * PAGE_SIZE >= store.loaded) {
+          return store.extend((next + 1) * PAGE_SIZE).then(ok => {
+            if (ok && group === kind) { pages.set(kind, next); redraw(); }
+          });
+        }
+        pages.set(kind, next);
         redraw();
       }
       if (key === 'basic-add') edit(value || group, undefined, origin);

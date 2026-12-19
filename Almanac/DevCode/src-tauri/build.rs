@@ -3,11 +3,16 @@ fn main() {
         build_invoice_ocr();
         println!("cargo:rerun-if-changed=src/dock_icon.m");
         println!("cargo:rerun-if-changed=src/prototype_capture.m");
+        println!("cargo:rerun-if-changed=src/document_editor.m");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=WebKit");
+        println!("cargo:rustc-link-lib=framework=ImageIO");
+        println!("cargo:rustc-link-lib=framework=CoreGraphics");
+        println!("cargo:rustc-link-lib=framework=QuartzCore");
         cc::Build::new()
             .file("src/dock_icon.m")
             .file("src/prototype_capture.m")
+            .file("src/document_editor.m")
             .flag("-fobjc-arc")
             .compile("almanac_dock_icon");
     }

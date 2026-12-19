@@ -394,7 +394,8 @@ fn workspace_snapshot_is_bounded_by_route() {
     assert!(!home.to_string().contains("hidden invoice details"));
     assert_eq!(home["overview"]["recentTasks"].as_array().unwrap().len(), 1);
     assert!(kinds("settings").is_empty());
-    assert_eq!(kinds("tasks"), ["project", "task"]);
+    assert_eq!(kinds("tasks"), ["task"]);
+    assert_eq!(kinds("basic"), ["project"]);
     assert_eq!(kinds("task-calendar"), ["project", "task"]);
     assert_eq!(kinds("invoices"), ["invoice"]);
     assert_eq!(kinds("requirements"), ["project", "requirement"]);
@@ -416,7 +417,7 @@ fn workspace_snapshot_is_bounded_by_route() {
     let assigned_req = create(
         &mut store,
         "requirement",
-        json!({"title":"assigned req","project":project,"version":"V1"}),
+        json!({"title":"assigned req","project":project,"version":"V1","description":long_desc}),
     );
     let pool_snap = store.snapshot_scope("req-pool").unwrap();
     assert!(pool_snap["records"]
@@ -424,6 +425,20 @@ fn workspace_snapshot_is_bounded_by_route() {
         .unwrap()
         .iter()
         .all(|r| r["id"] != assigned_req));
+    for scope in ["req-pool-assigned:search", "req-pool-all:search"] {
+        let snap = store.snapshot_scope(scope).unwrap();
+        let rows = snap["records"].as_array().unwrap();
+        let row = rows.iter().find(|r| r["id"] == assigned_req).unwrap();
+        assert_eq!(row["fields"]["description"], long_desc);
+        if scope.starts_with("req-pool-assigned") {
+            assert!(rows
+                .iter()
+                .filter(|r| r["kind"] == "requirement")
+                .all(|r| r["fields"]["version"]
+                    .as_str()
+                    .is_some_and(|v| !v.is_empty())));
+        }
+    }
     let task_snap = store.snapshot_scope("tasks").unwrap();
     let slim = task_snap["records"]
         .as_array()
@@ -571,4 +586,98 @@ fn disabled_references_remain_readable_but_cannot_be_added() {
             .unwrap();
         store.save(save("task", None, fields)).unwrap();
     }
+}
+
+#[test]
+fn pages_keep_totals_and_restrict_attachments_and_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path().join("pages.sqlite")).unwrap();
+    for n in 0..47 {
+        let source = format!("r{n}");
+        let task = format!("t{n}");
+        let invoice = format!("i{n}");
+        store
+            .db
+            .execute(
+                "INSERT INTO records(id,kind,payload) VALUES (?1,'requirement',?2)",
+                rusqlite::params![source, json!({"title":source}).to_string()],
+            )
+            .unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO records(id,kind,payload,source) VALUES (?1,'task',?2,?3)",
+                rusqlite::params![
+                    task,
+                    json!({"title":task,"status":if n<42 {"todo"} else {"doing"}}).to_string(),
+                    source
+                ],
+            )
+            .unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO files(id,owner,name,data) VALUES (?1,?1,?1,x'11')",
+                [&task],
+            )
+            .unwrap();
+        store.db.execute("INSERT INTO records(id,kind,payload) VALUES (?1,'invoice',?2)",
+            rusqlite::params![invoice,json!({"cents":100,"direction":if n<40 {"销项"} else {"进项"},"ocr":if n<20 {"待核对"} else {"待识别"}}).to_string()]).unwrap();
+    }
+    let page = |scope, offset| store.snapshot_page(scope, offset).unwrap();
+    store.db.execute("UPDATE records SET payload=json_set(payload,'$.dependencies',json_array('t0')) WHERE kind='task' AND id<>'t0'",[]).unwrap();
+    let links = store.work_links("t0", 40).unwrap();
+    assert_eq!(links["total"], 46);
+    assert_eq!(links["records"][0]["following"], true);
+    assert_eq!(links["records"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        store.work_links("t46", 0).unwrap()["records"][0]["previous"],
+        true
+    );
+    let plans: Vec<_> = (0..23)
+        .map(|n| json!({"project":"p","version":format!("v{n}")}))
+        .collect();
+    store
+        .db
+        .execute(
+            "INSERT INTO preferences(key,value) VALUES('projectIterationPlans',?1)",
+            [json!(plans).to_string()],
+        )
+        .unwrap();
+    assert_eq!(page("iteration-plans", 20)["records"][2], plans[22]);
+    assert_eq!(
+        page("iteration-codes", 20)["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(page("requirements", 0)["hasPlans"], true);
+    assert!(page("tasks", 0)["preferences"]
+        .get("projectIterationPlans")
+        .is_none());
+    let tasks = page("tasks", 20);
+    assert_eq!(tasks["records"].as_array().unwrap().len(), 20);
+    assert_eq!(tasks["records"][0]["files"][0]["id"], "t20");
+    assert_eq!(tasks["relatedSources"].as_array().unwrap().len(), 20);
+    assert!(!tasks.to_string().contains("\"r0\""));
+    assert!(tasks.get("preferences").is_none());
+    assert_eq!(page("task-board", 0)["columns"]["todo"], 42);
+    assert_eq!(
+        page("task-column:todo", 40)["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(page("task-column:doing", 0)["records"][0]["id"], "t42");
+    let invoices = page("invoices", 0);
+    assert_eq!(invoices["total"], 47);
+    assert_eq!(
+        invoices["invoiceTotals"],
+        json!({"out":40.0,"in":7.0,"recognized":20})
+    );
+    assert_eq!(invoices["records"][0]["id"], "i46");
+    assert_eq!(page("invoices", 40)["records"][6]["id"], "i0");
+    assert_eq!(page("req-pool", 40)["records"].as_array().unwrap().len(), 7);
 }

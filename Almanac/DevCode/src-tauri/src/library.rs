@@ -16,15 +16,15 @@ use std::{
 };
 use tauri::Manager;
 
-const DATABASE: &str = "数据库/almanac.sqlite";
-const INDEX: &str = ".engdesign-files.json";
+const DATABASE: &str = "数据库/业务数据.sqlite";
+pub const INDEX: &str = ".engdesign-files.json";
 pub struct Location(pub PathBuf);
 type Manifest = BTreeMap<PathBuf, String>;
 
 pub fn root(store: &Store) -> &Path {
     store.path.parent().unwrap().parent().unwrap()
 }
-fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file =
         tempfile::NamedTempFile::new_in(path.parent().ok_or("路径无效")?).map_err(error)?;
     file.write_all(bytes).map_err(error)?;
@@ -68,7 +68,7 @@ fn regular(path: &Path) -> Result<bool> {
         Err(e) => Err(error(e)),
     }
 }
-fn digest(data: &[u8]) -> String {
+pub fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 fn check_file(path: &Path) -> Result<String> {
@@ -87,8 +87,12 @@ pub fn schema(db: &Connection) -> Result<()> {
         ("documents", "文档"),
         ("document_groups", "文档"),
         ("meeting_notes", "文档"),
+        ("meeting_notes", "原型"),
         ("document_assets", "文档"),
         ("files", "附件"),
+        ("prototypes", "原型"),
+        ("document_groups", "原型"),
+        ("documents", "原型"),
         ("prototype_files", "原型"),
         ("document_prototype_files", "原型"),
     ] {
@@ -98,9 +102,14 @@ pub fn schema(db: &Connection) -> Result<()> {
             } else {
                 ""
             };
-            db.execute_batch(&format!("CREATE TEMP TRIGGER IF NOT EXISTS mirror_{table}_{op} AFTER {op} ON main.{table} {condition} BEGIN INSERT INTO export_pending VALUES('{kind}') ON CONFLICT DO NOTHING; END;")).map_err(error)?;
+            db.execute_batch(&format!("CREATE TEMP TRIGGER IF NOT EXISTS mirror_{table}_{op}_{kind} AFTER {op} ON main.{table} {condition} BEGIN INSERT INTO export_pending VALUES('{kind}') ON CONFLICT DO NOTHING; END;")).map_err(error)?;
         }
     }
+    db.execute_batch("CREATE TEMP TRIGGER IF NOT EXISTS mirror_renames AFTER UPDATE ON main.records
+        WHEN (new.kind='project' OR EXISTS(SELECT 1 FROM files WHERE owner=new.id))
+        AND (new.payload->>'title' IS NOT old.payload->>'title' OR new.payload->>'project' IS NOT old.payload->>'project')
+        BEGIN INSERT INTO export_pending VALUES('附件') ON CONFLICT DO NOTHING; END;").map_err(error)?;
+    crate::numbers::install(db)?;
     folders(db)
 }
 pub fn folders(db: &Connection) -> Result<()> {
@@ -112,7 +121,7 @@ pub fn folders(db: &Connection) -> Result<()> {
         .map_err(error)?;
     for (key, name) in missing {
         let clean = crate::documents::markdown_copy_name(&format!("{name}.md"));
-        let stem = clean.trim_end_matches(".md");
+        let stem = clean.strip_suffix(".md").unwrap();
         let mut folder = stem.to_owned();
         for n in 2.. {
             if !folder.is_empty()
@@ -135,7 +144,11 @@ pub fn folders(db: &Connection) -> Result<()> {
 pub fn document_dir(db: &Connection, id: &str) -> Result<PathBuf> {
     let (meeting,folder):(bool,Option<String>)=db.query_row("SELECT EXISTS(SELECT 1 FROM meeting_notes WHERE document=?1),(SELECT folder FROM project_folders JOIN document_groups USING(project) WHERE document=?1)",[id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(error)?;
     Ok(if meeting {
-        PathBuf::from("文档/会议纪要")
+        let root = PathBuf::from("文档/会议纪要");
+        match folder {
+            Some(name) => root.join(safe_part(&name)?),
+            None => root,
+        }
     } else {
         PathBuf::from("文档/PRD").join(safe_part(folder.as_deref().unwrap_or("未分组"))?)
     })
@@ -193,7 +206,11 @@ pub fn refresh(store: &Store, all: bool) -> Result<()> {
     if !all && kinds.is_empty() && !edited {
         return Ok(());
     }
-    let changed = |kind: &str| all || kinds.iter().any(|v| v == kind);
+    let changed = |kind: &str| {
+        all || kinds.iter().any(|v| {
+            v == kind || (v == "附件" && matches!(kind, "任务" | "需求" | "发票" | "原型"))
+        })
+    };
     let index = base.join(INDEX);
     let old: Manifest = if regular(&index)? {
         serde_json::from_slice(&fs::read(&index).map_err(error)?).map_err(error)?
@@ -227,53 +244,68 @@ pub fn refresh(store: &Store, all: bool) -> Result<()> {
             if row.get_ref(2).map_err(error)?.data_type() == rusqlite::types::Type::Null {
                 continue;
             }
-            m.put(
-                file,
-                row.get_ref(2).map_err(error)?.as_bytes().map_err(error)?,
-            )?;
+            let mut body: String = row.get(2).map_err(error)?;
+            let code:String=db.query_row("SELECT code FROM business_numbers WHERE entity=?1 AND prefix=CASE WHEN EXISTS(SELECT 1 FROM meeting_notes WHERE document=?1) THEN 'ME' ELSE 'DO' END",[&id],|r|r.get(0)).map_err(error)?;
+            let mut assets = db
+                .prepare("SELECT name,data FROM document_assets WHERE document=? ORDER BY name")
+                .map_err(error)?;
+            let mut images = assets.query([&id]).map_err(error)?;
+            let mut i = 0;
+            while let Some(image) = images.next().map_err(error)? {
+                i += 1;
+                let name: String = image.get(0).map_err(error)?;
+                let ext = name.rsplit('.').next().unwrap();
+                let relative = format!("{code}-图片/图片{i:03}.{}", safe_part(ext)?);
+                body = body.replace(&format!("almanac-images-{id}/{name}"), &relative);
+                if changed("文档") {
+                    m.put(
+                        dir.join(relative),
+                        image.get_ref(1).map_err(error)?.as_bytes().map_err(error)?,
+                    )?;
+                }
+            }
+            m.put(file, body.as_bytes())?;
         }
     }
+    let mut used = std::collections::HashSet::new();
     for (kind, sql) in [
-        ("附件", "SELECT id,name,data FROM files"),
-        ("原型", "SELECT prototype,path,data FROM prototype_files"),
-        (
-            "原型",
-            "SELECT document,path,data FROM document_prototype_files",
-        ),
-        ("文档", "SELECT document,name,data FROM document_assets"),
+        ("附件", "SELECT CASE r.kind WHEN 'task' THEN '任务' WHEN 'requirement' THEN '需求' WHEN 'invoice' THEN '发票' ELSE '附件' END,coalesce(p.payload->>'title',CASE WHEN r.kind='invoice' THEN nullif(r.payload->>'project','') END),r.payload->>'title',b.code,f.name,f.data FROM files f JOIN records r ON r.id=f.owner JOIN business_numbers b ON b.entity=r.id AND b.prefix IN ('TA','RE','IN','PR','ZD') LEFT JOIN records p ON p.id=r.payload->>'project' ORDER BY f.rowid"),
+        ("原型", "SELECT '原型',p.payload->>'title',r.name,b.code,f.path,f.data FROM prototype_files f JOIN prototypes r ON r.id=f.prototype JOIN business_numbers b ON b.entity=r.id AND b.prefix='YX' LEFT JOIN records p ON p.id=r.project"),
+        ("原型","SELECT '原型',p.payload->>'title',r.name,b.code,f.path,f.data FROM document_prototype_files f JOIN documents r ON r.id=f.document JOIN business_numbers b ON b.entity=r.id AND b.prefix=CASE WHEN EXISTS(SELECT 1 FROM meeting_notes WHERE document=r.id) THEN 'ME' ELSE 'DO' END LEFT JOIN document_groups g ON g.document=r.id LEFT JOIN records p ON p.id=g.project"),
     ] {
-        if !changed(kind) {
-            continue;
-        }
-        let mut stmt = db.prepare(sql).map_err(error)?;
-        let mut rows = stmt.query([]).map_err(error)?;
-        while let Some(row) = rows.next().map_err(error)? {
-            let id: String = row.get(0).map_err(error)?;
-            safe_part(&id)?;
-            let name: String = row.get(1).map_err(error)?;
-            let mut path = if kind == "文档" {
-                document_dir(db, &id)?.join(format!("almanac-images-{id}"))
-            } else {
-                let mut dir = PathBuf::from(kind);
-                if sql.contains("document_prototype_files") {
-                    dir.push("文档关联");
-                }
-                dir.join(id)
+        if !changed(kind) {continue;}
+        let mut stmt=db.prepare(sql).map_err(error)?;
+        let mut rows=stmt.query([]).map_err(error)?;
+        while let Some(row)=rows.next().map_err(error)? {
+            let clean=|i|->Result<String>{
+                let value=row.get::<_,Option<String>>(i).map_err(error)?.unwrap_or_else(||"未分组".into());
+                Ok(crate::documents::markdown_copy_name(&format!("{value}.md")).strip_suffix(".md").unwrap().to_owned())
             };
-            for part in name.split('/') {
-                path.push(safe_part(part)?);
+            let module:String=row.get(0).map_err(error)?;
+            let code:String=row.get(3).map_err(error)?;
+            let name:String=row.get(4).map_err(error)?;
+            let dir=PathBuf::from(module).join(safe_part(&clean(1)?)?).join(format!("{} ({})",clean(2)?,safe_part(&code)?));
+            let mut path=dir.clone();
+            if kind=="原型" {
+                for part in name.split('/') {path.push(safe_part(part)?);}
+                if !used.insert(path.to_string_lossy().to_lowercase()){return Err("原型资源路径大小写冲突".into());}
+            }else{
+                let (stem,ext)=name.rsplit_once('.').map_or((name.as_str(),String::new()),|(s,e)|(s,format!(".{e}")));
+                let stem=crate::documents::markdown_copy_name(&format!("{stem}.md"));
+                let stem=stem.strip_suffix(".md").unwrap();
+                let ext=ext.replace(['<','>',':','"','/','\\','|','?','*'],"_");
+                path=dir.join(format!("{stem}{ext}"));
+                let mut n=2;
+                while !used.insert(path.to_string_lossy().to_lowercase()) {path=dir.join(format!("{stem} ({n}){ext}")); n+=1;}
             }
-            m.put(
-                path,
-                row.get_ref(2).map_err(error)?.as_bytes().map_err(error)?,
-            )?;
+            m.put(path,row.get_ref(5).map_err(error)?.as_bytes().map_err(error)?)?;
         }
     }
     for (relative, hash) in m.old {
         let Some(kind) = relative.iter().next().and_then(|v| v.to_str()) else {
             continue;
         };
-        if !matches!(kind, "附件" | "文档" | "原型") {
+        if !matches!(kind, "附件" | "文档" | "原型" | "任务" | "需求" | "发票") {
             continue;
         }
         if !changed(kind) {
@@ -300,7 +332,16 @@ pub fn refresh(store: &Store, all: bool) -> Result<()> {
     Ok(())
 }
 fn prepare(base: &Path) -> Result<()> {
-    for dir in ["数据库", "附件", "文档/会议纪要", "文档/PRD", "原型"] {
+    for dir in [
+        "数据库",
+        "任务",
+        "需求",
+        "发票",
+        "附件",
+        "文档/会议纪要",
+        "文档/PRD",
+        "原型",
+    ] {
         directory(base, Path::new(dir))?;
     }
     Ok(())
@@ -317,6 +358,116 @@ fn copy_local(from: &Path, to: &Path) -> Result<()> {
     }
     Ok(())
 }
+pub fn verify(db: &Connection) -> Result<()> {
+    let valid:bool=db.query_row("SELECT (SELECT integrity_check FROM pragma_integrity_check LIMIT 1)='ok' AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",[],|r|r.get(0)).map_err(error)?;
+    if !valid {
+        return Err("数据库或关联校验未通过".into());
+    }
+    Ok(())
+}
+// Compare all existing business rows, including attachment bytes. Only the
+// display code in record JSON is allowed to change during this upgrade.
+fn fingerprint(db: &Connection) -> Result<String> {
+    let mut hash = Sha256::new();
+    for table in [
+        "records",
+        "files",
+        "preferences",
+        "documents",
+        "document_groups",
+        "meeting_notes",
+        "document_assets",
+        "document_prototype_files",
+        "prototypes",
+        "prototype_files",
+    ] {
+        let exists: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+                [table],
+                |r| r.get(0),
+            )
+            .map_err(error)?;
+        if !exists {
+            continue;
+        }
+        let columns = if table == "records" {
+            "id,kind,json_remove(payload,'$.code'),source"
+        } else {
+            "*"
+        };
+        let mut stmt = db
+            .prepare(&format!("SELECT {columns} FROM {table} ORDER BY rowid"))
+            .map_err(error)?;
+        let count = stmt.column_count();
+        let mut rows = stmt.query([]).map_err(error)?;
+        while let Some(row) = rows.next().map_err(error)? {
+            hash.update(table.as_bytes());
+            for i in 0..count {
+                use rusqlite::types::ValueRef::*;
+                match row.get_ref(i).map_err(error)? {
+                    Null => hash.update([0]),
+                    Integer(n) => hash.update(n.to_le_bytes()),
+                    Real(n) => hash.update(n.to_le_bytes()),
+                    Text(v) | Blob(v) => {
+                        hash.update(v.len().to_le_bytes());
+                        hash.update(v);
+                    }
+                }
+            }
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn upgrade(legacy: &Path, path: &Path, archive: bool) -> Result<()> {
+    let parent = path.parent().ok_or("数据库目录无效")?;
+    let stage = tempfile::tempdir_in(parent).map_err(error)?;
+    let candidate = stage.path().join("业务数据.sqlite");
+    let backup = parent.join("升级前备份.sqlite");
+    if archive && regular(&backup)? {
+        return Err("已有升级前备份，请先核对并移走".into());
+    }
+    crate::data_location::migrate_legacy(legacy, &candidate)?;
+    let before = {
+        let db = Connection::open(&candidate).map_err(error)?;
+        verify(&db)?;
+        fingerprint(&db)?
+    };
+    {
+        let migrated = Store::open(candidate.clone())?;
+        let db = &migrated.db;
+        verify(db)?;
+        if fingerprint(db)? != before {
+            return Err("迁移前后记录、关联或附件不一致，已停止升级".into());
+        }
+        let report:String=db.query_row("SELECT json_object('说明','缺少创建时间的历史记录按迁移月份编号','迁移前后业务内容校验',?1,'记录数',(SELECT count(*) FROM records),'附件数',(SELECT count(*) FROM files),'文档关联数',(SELECT count(*) FROM document_groups),'编号映射',json_group_array(json_object('ID',entity,'原编号',legacy,'编号',code))) FROM business_numbers",[&before],|r|r.get(0)).map_err(error)?;
+        atomic(&parent.join("迁移核对.json"), report.as_bytes())?;
+        db.execute_batch("PRAGMA journal_mode=DELETE;")
+            .map_err(error)?;
+    }
+    // SQLite backup retains committed WAL data. Keep the source as the backup
+    // after a clean checkpoint, never replace a second database.
+    if archive {
+        let db = Connection::open(legacy).map_err(error)?;
+        db.busy_timeout(std::time::Duration::from_secs(2))
+            .map_err(error)?;
+        let mode: String = db
+            .query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))
+            .map_err(error)?;
+        if mode != "delete" || fingerprint(&db)? != before {
+            return Err("升级期间旧库仍在使用，请关闭旧版后重试".into());
+        }
+    }
+    crate::data_location::migrate_legacy(&candidate, path)?;
+    if archive {
+        if let Err(e) = fs::rename(legacy, &backup) {
+            return Err(format!("旧库归档失败，两个数据库均已保留：{e}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn start(config: &Path, default: PathBuf) -> Result<Store> {
     fs::create_dir_all(config).map_err(error)?;
     let pointer = config.join("library.json");
@@ -326,16 +477,28 @@ pub fn start(config: &Path, default: PathBuf) -> Result<Store> {
     } else {
         default
     };
-    if configured && !regular(&base.join(DATABASE))? {
+    if configured
+        && !regular(&base.join(DATABASE))?
+        && !regular(&base.join("数据库/almanac.sqlite"))?
+    {
         return Err("保存位置不可用，请重新连接数据盘后再启动".into());
     }
     fs::create_dir_all(&base).map_err(error)?;
     let base = base.canonicalize().map_err(error)?;
     prepare(&base)?;
     let path = base.join(DATABASE);
-    if !configured && !regular(&path)? {
+    let legacy = base.join("数据库/almanac.sqlite");
+    if regular(&legacy)? {
+        if regular(&path)? {
+            return Err("新旧数据库同时存在，请先核对并移走旧库".into());
+        }
+        upgrade(&legacy, &path, true)?;
+    } else if !configured && !regular(&path)? {
         copy_local(config, path.parent().unwrap())?;
-        crate::data_location::migrate_legacy(&config.join(DATABASE_NAME), &path)?;
+        let source = config.join(DATABASE_NAME);
+        if regular(&source)? {
+            upgrade(&source, &path, false)?;
+        }
     }
     let mut store = Store::open(path)?;
     store.config_dir = config.to_owned();
@@ -344,6 +507,9 @@ pub fn start(config: &Path, default: PathBuf) -> Result<Store> {
             &config.join("library.json"),
             &serde_json::to_vec(&base).map_err(error)?,
         )?;
+    }
+    if let Err(e) = crate::prototypes::migrate_previews(&store.db, store.path.parent().unwrap()) {
+        store.mirror_warning = Some(e);
     }
     // A conflict in a portable copy must not lock users out of their database.
     if let Err(message) = refresh(&store, true) {
@@ -387,7 +553,16 @@ fn relocate(store: &mut Store, config: &Path, folder: PathBuf) -> Result<PathBuf
         }
         refresh(&next, true)?;
     }
-    for name in ["附件", "文档", "原型", INDEX, "数据库"] {
+    for name in [
+        "任务",
+        "需求",
+        "发票",
+        "附件",
+        "文档",
+        "原型",
+        INDEX,
+        "数据库",
+    ] {
         fs::rename(stage.path().join(name), base.join(name)).map_err(error)?;
     }
     let mut next = Store::open(base.join(DATABASE))?;
@@ -412,6 +587,43 @@ pub async fn move_library(app: tauri::AppHandle, folder: PathBuf) -> Result<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn upgrade_preserves_relations_and_blocks_ambiguous_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("data");
+        let config = tmp.path().join("config");
+        let path = base.join("数据库/almanac.sqlite");
+        let old = Store::open(path.clone()).unwrap();
+        drop(old);
+        let raw = Connection::open(&path).unwrap();
+        raw.execute_batch(r#"DROP TABLE business_numbers;
+        INSERT INTO records VALUES('project','project','{"title":"示例","code":"PJ-0"}',NULL);
+        INSERT INTO records VALUES('req','requirement','{"title":"需求","project":"project","version":"V1"}',NULL);
+        INSERT INTO records VALUES('task','task','{"title":"开发","project":"project"}','req');
+        INSERT INTO files VALUES('a','task','报价.pdf',0,x'01'),('b','task','报价.pdf',0,x'02');"#).unwrap();
+        drop(raw);
+        let next = start(&config, base.clone()).unwrap();
+        assert_eq!(next.workspace_record("task").unwrap()["source"], "req");
+        assert!(next.workspace_record("project").unwrap()["fields"]["code"]
+            .as_str()
+            .unwrap()
+            .starts_with("PR"));
+        assert!(base.join("数据库/升级前备份.sqlite").is_file());
+        assert!(fs::read_to_string(base.join("数据库/迁移核对.json"))
+            .unwrap()
+            .contains("PJ-0"));
+        let folder = fs::read_dir(base.join("任务/示例"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read(folder.join("报价 (2).pdf")).unwrap(), [2]);
+        drop(next);
+        fs::copy(base.join("数据库/升级前备份.sqlite"), path).unwrap();
+        assert!(start(&config, base).err().unwrap().contains("同时存在"));
+    }
+
     #[test]
     fn migrate_and_reopen_with_historical_folders_and_assets() {
         let temp = tempfile::tempdir().unwrap();
@@ -444,10 +656,26 @@ mod tests {
         for (file, contents) in [
             ("文档/PRD/首个项目/说明.md", "Updated"),
             ("文档/会议纪要/2026-12-14 例会.md", "测试"),
-            ("附件/a/test.txt", "AB"),
-            ("原型/p1/assets/main.js", "AB"),
         ] {
             assert_eq!(fs::read_to_string(target.join(file)).unwrap(), contents);
+        }
+        for (base, owner, file) in [
+            ("附件/未分组", "新名称 (PR", "test.txt"),
+            ("原型/未分组", "界面 (YX", "assets/main.js"),
+        ] {
+            let dir = fs::read_dir(target.join(base))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            assert!(dir
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with(owner));
+            assert_eq!(fs::read(dir.join(file)).unwrap(), b"AB");
         }
         assert!(default.join(DATABASE).exists());
         assert_eq!(store.config_dir, config);

@@ -12,7 +12,7 @@ FILES = """
 Markdown语法测试.md templates/会议纪要模版.md
 index/app.js index/index.html index/styles.css
 scripts/package-release-source.py
-DevCode/.gitignore DevCode/README.md DevCode/index.html DevCode/package.json DevCode/package-lock.json DevCode/vite.config.js
+DevCode/.gitignore DevCode/README.md DevCode/index.html DevCode/editor.html DevCode/package.json DevCode/package-lock.json DevCode/vite.config.js
 DevCode/src-tauri/Cargo.toml DevCode/src-tauri/Cargo.lock DevCode/src-tauri/build.rs DevCode/src-tauri/Info.plist
 DevCode/src-tauri/tauri.conf.json DevCode/src-tauri/tauri.macos.conf.json DevCode/src-tauri/tauri.windows.conf.json
 """.split()
@@ -20,8 +20,8 @@ DIRS = (
     "DevCode/src", "DevCode/test", "DevCode/public", "DevCode/src-tauri/src",
     "DevCode/src-tauri/icons", "DevCode/src-tauri/capabilities", "DevCode/src-tauri/locales",
 )
-EXTENSIONS = {".css", ".icns", ".ico", ".js", ".json", ".m", ".png", ".rs", ".strings", ".svg", ".txt", ".woff2"}
-TEXT_EXTENSIONS = {".css", ".js", ".json", ".m", ".rs", ".strings", ".svg", ".txt", ".md", ".html", ".toml", ".lock", ".plist", ".py"}
+EXTENSIONS = {".command", ".css", ".icns", ".ico", ".js", ".json", ".m", ".png", ".py", ".rs", ".sql", ".strings", ".svg", ".txt", ".woff2"}
+TEXT_EXTENSIONS = {".command", ".css", ".js", ".json", ".m", ".rs", ".sql", ".strings", ".svg", ".txt", ".md", ".html", ".toml", ".lock", ".plist", ".py"}
 SENSITIVE = re.compile(
     r"(?:gh[pousr]_[A-Za-z0-9_]{25,}|github_pat_[A-Za-z0-9_]{25,}|"
     r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----|https?://[^\s/@]+:[^\s/@]+@)"
@@ -74,7 +74,7 @@ def main():
         for name, data in entries.items():
             entry = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
             entry.compress_type = zipfile.ZIP_DEFLATED
-            entry.external_attr = 0o100644 << 16
+            entry.external_attr = (0o100755 if name.endswith(".command") else 0o100644) << 16
             archive.writestr(entry, data, compresslevel=9)
     print(f"Verified and packed {len(entries)} source entries.")
     print(f"SHA-256 {hashlib.sha256(output.read_bytes()).hexdigest()}")

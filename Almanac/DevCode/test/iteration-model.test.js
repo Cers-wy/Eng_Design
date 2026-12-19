@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {collectIterations,iterationDocumentId,iterationKey,scopeIncludes,updateMembership} from '../src/work/iteration-model.js';
+import {collectIterations,iterationDocuments,iterationDocumentId,iterationKey,scopeIncludes,updateMembership} from '../src/work/iteration-model.js';
 const req=(id,project,version,extra={})=>({id,kind:'requirement',fields:{project,version,...extra},files:[{id:'attachment'}]});
 test('legacy versions are grouped by project and get an independent initial phase',()=>{
  const data=[req('a','p1','V1',{status:'done'}),req('b','p2','V1',{status:'review'}),req('c','p1','',{status:''})];
@@ -28,3 +28,19 @@ test('same project-version reopens the same document but same version in another
  assert.notEqual(id,await iterationDocumentId('p2','V1.0'));
 });
 
+
+test('iteration documents prefer real associations and exclude meetings and reassigned legacy IDs', () => {
+  const item = {project:'p',version:'V1'};
+  const group = {project:'p',iteration:'V1'};
+  const linked = {id:'manual',name:'改名.md',group};
+  const legacy = {id:'old',group:{project:null,iteration:null}};
+  const other = {id:'other',group:{...group,project:'q'}};
+  const meeting = {...linked,id:'meeting',meeting:true};
+  const find = entries => iterationDocuments(entries,item,legacy.id);
+  assert.deepEqual(find([legacy,linked,other,meeting]),[linked]);
+  assert.deepEqual(find([legacy,other]),[legacy]);
+  assert.deepEqual(find([{...legacy,meeting:true},other]),[]);
+  assert.deepEqual(find([{...legacy,group:{...group,iteration:'V2'}}]),[]);
+  const second = {...linked,id:'second'};
+  assert.deepEqual(find([linked,second]),[linked,second]);
+});

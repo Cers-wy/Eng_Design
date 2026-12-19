@@ -302,7 +302,7 @@ function showTooltipFor(target) {
   const text = target.dataset.tooltip;
   if (!text) return;
   // 侧边栏展开时，导航项本身已有文字，不重复弹提示；折叠后才显示提示
-  if (target.classList.contains('nav-item') && !state.sidebarCollapsed) return;
+  if (!state.sidebarCollapsed && (target.classList.contains('nav-item') || target.closest('.pref-rail'))) return;
 
   if (integration) {
     const layer = target.closest('dialog[open], .filter-popover, .picker');
@@ -355,10 +355,24 @@ document.addEventListener('focusout', hideTooltip);
    外壳状态渲染
    ========================================================================== */
 
+let highlightedModule='home';
 function renderSidebarState() {
-  els.shell.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
+  if(state.activeNav!=='settings') highlightedModule=state.activeNav;
+  if (els.shell.classList.contains('sidebar-collapsed') !== state.sidebarCollapsed) {
+    settleNavMotion();
+    for (const group of els.sidebarNav.querySelectorAll('.nav-group')) {
+      if (state.sidebarCollapsed) {
+        group.toggleAttribute('data-restore-closed', !group.open);
+        group.open = true;
+      } else if (group.hasAttribute('data-restore-closed')) {
+        group.open = !!group.querySelector(`[data-nav="${highlightedModule}"]`);
+        group.removeAttribute('data-restore-closed');
+      }
+    }
+    els.shell.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
+  }
   els.sidebarNav.parentElement.querySelectorAll('.nav-item').forEach(btn => {
-    if (btn.dataset.nav === state.activeNav) btn.setAttribute('aria-current', 'page');
+    if (btn.dataset.nav === highlightedModule) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   });
 
@@ -472,14 +486,14 @@ function renderGanttView(items, type) {
     const span = Math.max(1, endOffset - startOffset + 1);
     const barLeft = startOffset * dayWidth + 3;
     const barWidth = span * dayWidth - 6;
-    const tip = `${item.title} · ${statusText} · ${fmtShortDate(item.startDate)} ~ ${fmtShortDate(item.endDate)} (${progress}%)`;
+    const tip = type==='iteration' ? `${item.title} · ${item.startDate} 至 ${item.endDate}` : `${item.title} · ${statusText} · ${fmtShortDate(item.startDate)} ~ ${fmtShortDate(item.endDate)} (${progress}%)`;
 
     return `
       <div class="gantt-row ${isSelected(type, item.id) ? 'is-selected' : ''}">
         <button type="button" class="gantt-left-cell" data-select="${type}:${item.id}">
           <span class="dot" style="--dot:${color}"></span>
           <span class="gantt-title">${esc(item.title)}</span>
-          <span class="avatar-dot" data-tooltip="负责人：${esc(item.owner)}">${esc(item.owner[0])}</span>
+          ${type==='iteration' ? '' : `<span class="avatar-dot" data-tooltip="负责人：${esc(item.owner)}">${esc(item.owner[0])}</span>`}
         </button>
         <div class="gantt-track" style="width:${trackWidth}px;">
           ${item.startDate || item.endDate ? `<button type="button" class="gantt-bar" data-select="${type}:${item.id}" data-tooltip="${esc(tip)}" style="left:${barLeft}px;width:${barWidth}px;background:${color}38;border-color:${color}88;">
@@ -502,7 +516,7 @@ function renderGanttView(items, type) {
         <div class="gantt-table">
           <div class="gantt-header">
             <div class="gantt-left-head">
-              <span>${type === 'task' ? '任务名称' : '需求名称'} (${items.filter(item => !item.group).length})</span>
+              <span>${type === 'task' ? '任务名称' : type === 'iteration' ? '迭代计划' : '需求名称'} (${items.filter(item => !item.group).length})</span>
               <span class="muted">排期</span>
             </div>
             <div class="gantt-days-head" style="width:${trackWidth}px;">
@@ -637,7 +651,7 @@ function renderHomePage() {
   const tasksHtml = activeTasks.slice(0, 5).map(t => `
     <button type="button" class="compact-row recent-task-row" data-select="task:${t.id}">
       <span style="color:${COLOR_MAP[t.status]}">${ICONS.status}</span>
-      <span class="issue-id">${esc(t.id)}</span>
+      <span class="issue-id">${esc(t.code || t.id)}</span>
       <span class="title">${esc(t.title)}</span>
       <span class="meta">${fmtShortDate(t.endDate)}</span>
       <span class="tag-pill"><span class="dot" style="--dot:${COLOR_MAP[t.priority]}"></span>${esc(t.priority)}</span>
@@ -702,7 +716,7 @@ function renderTasksPage() {
             ${cards.map(t => `
               <button type="button" class="board-card ${isSelected('task', t.id) ? 'is-selected' : ''}" data-select="task:${t.id}">
                 <div class="board-card-top">
-                  <span class="issue-id">${esc(t.id)}</span>
+                  <span class="issue-id">${esc(t.code || t.id)}</span>
                   <span>${fmtShortDate(t.startDate)} - ${fmtShortDate(t.endDate)}</span>
                 </div>
                 <div class="board-card-title" title="${esc(t.title)}">${esc(t.title)}</div>
@@ -750,7 +764,7 @@ function renderReqPoolPage() {
 
   const groups = state.activeView === 'source'
     ? [...new Set(list.map(p => p.source))]
-    : ['待评估', '已采纳', '暂缓'];
+    : integration ? [...new Set(list.map(p => p.status))] : ['待评估', '已采纳', '暂缓'];
 
   els.mainCanvas.innerHTML = `<div class="list-view">
     ${groupedList(list, groups, state.activeView === 'source' ? 'source' : 'status').map(({ label: group, rows, total }) => {
@@ -763,8 +777,8 @@ function renderReqPoolPage() {
           <span class="list-group-count">${total}</span>
         </div>
         ${rows.map(p => `
-          <div class="pool-row ${isSelected('pool', p.id) ? 'is-selected' : ''}">
-            <button type="button" class="pool-row-main" data-select="pool:${esc(p.id)}">
+          <div class="pool-row ${isSelected(p.type || 'pool', p.id) ? 'is-selected' : ''}">
+            <button type="button" class="pool-row-main" data-select="${p.type || 'pool'}:${esc(p.id)}">
               <span class="issue-id">${esc(p.id)}</span>
               <span class="issue-title">${esc(p.title)}</span>
               <span class="tag-pill"><span class="dot" style="--dot:${COLOR_MAP[p.priority]}"></span>${esc(p.priority)} · ${esc(p.source)}</span>
@@ -773,7 +787,7 @@ function renderReqPoolPage() {
                 <span>${esc(p.date)}</span>
               </span>
             </button>
-            ${p.status !== '已采纳'
+            ${p.type === 'req' ? `<span class="status-badge" title="${esc(p.release)}">${esc(p.release)}</span>` : p.status !== '已采纳'
               ? `<button type="button" class="icon-btn primary-icon-btn" data-promote-pool="${p.id}" aria-label="纳入迭代" data-tooltip="纳入迭代">${ICONS.arrowRight}</button>`
               : `<span class="status-badge" style="color:var(--accent-green)">已转入</span>`}
           </div>
@@ -852,7 +866,13 @@ function renderRequirementsPage() {
 
 function groupedList(items, labels, field) {
   const groups = new Map(labels.map(label => [label, []]));
-  for (const item of items) groups.get(item[field])?.push(item);
+  // Keep page boundaries stable when a later batch adds to an earlier group.
+  const paged = integration?.pageBeforeGrouping();
+  for (const item of paged ? integration.pageRows(items) : items) groups.get(item[field])?.push(item);
+  if (paged) {
+    const counts = integration.listGroupTotals(items);
+    return [...groups].map(([label, rows]) => ({ label, rows, total: counts.get(label) ?? rows.length }));
+  }
   const ordered = [...groups.values()].flat();
   const visible = new Set(integration?.pageRows(ordered) || ordered);
   return [...groups].map(([label, rows]) => ({ label, rows: rows.filter(row => visible.has(row)), total: rows.length }));
@@ -890,8 +910,9 @@ function renderInvoicesPage(updateRowsOnly = false) {
     return;
   }
 
-  const outTotal = state.invoices.filter(i => i.direction === '销项').reduce((s, i) => s + (i.amount ?? 0), 0);
-  const inTotal = state.invoices.filter(i => i.direction === '进项').reduce((s, i) => s + (i.amount ?? 0), 0);
+  const totals = integration?.invoiceTotals();
+  const outTotal = totals?.out ?? state.invoices.filter(i => i.direction === '销项').reduce((s, i) => s + (i.amount ?? 0), 0);
+  const inTotal = totals?.in ?? state.invoices.filter(i => i.direction === '进项').reduce((s, i) => s + (i.amount ?? 0), 0);
   const pendingTotal = state.invoices.filter(i => i.recognitionFailed ?? (i.status === '待审核')).reduce((s, i) => s + (i.amount ?? 0), 0);
 
   if (!invoiceShell) {
@@ -937,7 +958,7 @@ function renderInvoicesPage(updateRowsOnly = false) {
   invoiceShell.statOut.textContent = fmtMoney(outTotal);
   invoiceShell.statIn.textContent = fmtMoney(inTotal);
   invoiceShell.statThird.textContent = integration
-    ? `${state.invoices.filter(i => i.status === '已识别').length} 张`
+    ? `${totals?.recognized ?? state.invoices.filter(i => i.status === '已识别').length} 张`
     : fmtMoney(pendingTotal);
 
   if (invoiceShell.lastRows !== rows) {
@@ -1181,7 +1202,6 @@ function renderDetailDrawer(origin) {
 // navigation keep their immediate rendering and existing scroll/focus behavior.
 const reducedShellMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const shellMotionEase = 'cubic-bezier(.22, .7, .24, 1)';
-const navMotions = new Map();
 let sidebarMotionTimer;
 let routeMotion;
 let routeMotionIsReusable = false;
@@ -1195,6 +1215,8 @@ function useSidebarMotion(pointer) {
     sidebarMotionTimer = setTimeout(() => els.shell.classList.remove('sidebar-motion'), 240);
   }
 }
+
+const navMotions = new Map();
 
 function finishNavMotion(group) {
   const motion = navMotions.get(group);
@@ -1213,7 +1235,7 @@ function settleNavMotion() {
 function toggleNavigationGroup(event, group) {
   if (event.defaultPrevented || event.detail === 0 || reducedShellMotion.matches) {
     finishNavMotion(group);
-    return false; // Keep the native summary action for keys and reduced motion.
+    return false;
   }
   const items = group.querySelector(':scope > .nav-group-items');
   if (!items?.animate) return false;
@@ -1300,6 +1322,7 @@ function renderAll() {
   // tree explicitly. Replacing only its outer shell left DOM nodes allocated
   // across repeated native WebKit navigations.
   stopRouteMotion();
+  if (state.activeNav !== 'invoices') invoiceShell = undefined;
   if (invoiceShell && !invoiceShell.footer) {
     const footer = els.mainCanvas.querySelector(':scope > .invoice-footer');
     if (footer) invoiceShell.footer = footer;
@@ -1349,7 +1372,9 @@ function clearSelection() {
 }
 
 function applyLocation(location) {
-  if (location.nav !== state.activeNav) settleNavMotion();
+  settleNavMotion();
+  const group = els.sidebarNav.querySelector(`[data-nav="${location.nav}"]`)?.closest('.nav-group');
+  if (group) group.open = true;
   state.activeNav = location.nav;
   state.activeView = location.view;
   state.filterValue = location.filter;
@@ -1688,6 +1713,11 @@ document.addEventListener('click', e => {
     return;
   }
 
+  const iteration = e.target.closest('.iteration-board-card');
+  if (iteration && !e.target.closest('button, a, .iteration-members-panel')) {
+    iteration.querySelector('[data-action^="iteration-detail:"]').click();
+    return;
+  }
   const card = e.target.closest(':is(.board-host, .pool-card-grid) .work-card:not(.iteration-card)');
   if (card && !e.target.closest('button, a')) {
     card.querySelector('[data-action^="work-open:"]').click();
@@ -1697,6 +1727,10 @@ document.addEventListener('click', e => {
   const selectEl = e.target.closest('[data-select]');
   if (selectEl) {
     const [type, id] = selectEl.dataset.select.split(':');
+    if (type === 'iteration' && integration) {
+      if(e.detail===2 || e.detail===0) integration.handle('iteration-detail:'+id,selectEl);
+      return;
+    }
     if (integration && state.activeNav === 'home') {
       const page = {task:'tasks',pool:'req-pool',req:'requirements',invoice:'invoices'}[type];
       if (page) return navigateTo(page, true, undefined, () => {
@@ -1837,5 +1871,5 @@ document.addEventListener('keydown', e => {
 
 // 桌面入口绑定真实数据，独立打开时仍使用演示数据。
 integration = window.bindAlmanac?.({ state, els, modules: MODULES, icons: ICONS, colors: COLOR_MAP,
-  renderAll, renderDetailDrawer, renderHeaderState, renderOverviewVisibility, renderInspector, navigateTo, openMenu, closeMenu, hideTooltip });
+  renderGanttView, renderAll, renderSidebarState, renderDetailDrawer, renderHeaderState, renderOverviewVisibility, renderInspector, navigateTo, openMenu, closeMenu, hideTooltip });
 renderAll();

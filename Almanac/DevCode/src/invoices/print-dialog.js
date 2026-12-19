@@ -67,8 +67,8 @@ export function openPrint(records = []) {
   </div>`, {
     wide: true,
     closeLabel: '关闭',
-    actions: dialogButton('save-pdf', '保存合并 PDF', { disabled: true }) +
-      dialogButton('system-print', '系统打印', { disabled: true, primary: true }),
+    actions: dialogButton('save-pdf', '保存', { disabled: true }) +
+      dialogButton('system-print', '打印', { disabled: true, primary: true }),
     onClose() {
       controller?.abort();
       clearTimeout(timer);

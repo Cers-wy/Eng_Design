@@ -30,7 +30,6 @@
     <!-- 左侧导航栏 -->
     <aside class="sidebar" id="sidebar" aria-label="主导航">
       <nav class="sidebar-nav" id="sidebar-nav">
-        <!-- 主导航：主页、任务 -->
         <div class="nav-section">
           <button type="button" class="nav-item" data-nav="home" aria-current="page" data-tooltip="主页" data-tooltip-pos="right">
             <svg class="ico" viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z"/><path d="M9.5 20.5v-6h5v6"/></svg>
@@ -42,29 +41,27 @@
           </button>
         </div>
 
-        <!-- 需求模块分组：需求、迭代 -->
         <details class="nav-group" open>
           <summary aria-label="需求">
             <span class="nav-group-title">需求</span>
-            <svg class="ico chev" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg>
+            <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
           </summary>
           <div class="nav-group-items">
             <button type="button" class="nav-item" data-nav="req-pool" data-tooltip="需求" data-tooltip-pos="right">
               <svg class="ico" viewBox="0 0 24 24"><path d="M4 12 7 5h10l3 7v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zm0 0h4l1.5 2.5h5L16 12h4"/></svg>
               <span class="nav-label">需求</span>
             </button>
-            <button type="button" class="nav-item" data-nav="requirements" data-tooltip="需求" data-tooltip-pos="right">
+            <button type="button" class="nav-item" data-nav="requirements" data-tooltip="迭代" data-tooltip-pos="right">
               <svg class="ico" viewBox="0 0 24 24"><path d="m12 4 9 5-9 5-9-5 9-5zm-9 9 9 5 9-5"/></svg>
-              <span class="nav-label">需求</span>
+              <span class="nav-label">迭代</span>
             </button>
           </div>
         </details>
 
-        <!-- 财务分组：发票 -->
         <details class="nav-group" open>
           <summary aria-label="财务">
             <span class="nav-group-title">财务</span>
-            <svg class="ico chev" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg>
+            <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
           </summary>
           <div class="nav-group-items">
             <button type="button" class="nav-item" data-nav="invoices" data-tooltip="发票" data-tooltip-pos="right">

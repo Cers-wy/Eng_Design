@@ -1,5 +1,6 @@
+import { scopeIncludes } from './iteration-model.js';
 import { call } from '../core/api.js';
-import { openFilter, exactFilter, matches, rangeFilter, textFilter } from '../core/forms.js';
+import { includes, openFilter, exactFilter, matches, rangeFilter, textFilter } from '../core/forms.js';
 import { PAGE_SIZE } from '../core/pagination.js';
 import { button, empty, esc, head, icon, optionButtons, problemText, say, select, table, tag, today, toDate } from '../core/ui.js';
 import { connectBoardResize } from './board-resize.js';
@@ -39,8 +40,15 @@ export function workWorkspace(store, redraw, navigate) {
 
   function definitions(page) {
     const task = page === 'task';
-    return [textFilter('title', '主题'), exactFilter('project', '项目', choices(store, 'project')),
-      ...(page === 'reqpool' ? [textFilter('origin', '来源'), textFilter('proposer', '提出人')] : [
+    return [page === 'reqpool' ? {
+      key: 'title', label: '主题或内容',
+      test: ({ fields }, value) => includes(fields.code,value) || includes(fields.title, value) || includes(fields.summary, value) ||
+        includes(detailText(fields.description), value),
+    } : textFilter('title', '主题'), exactFilter('project', '项目', choices(store, 'project')),
+      ...(page === 'reqpool' ? [
+        { key:'assignment', label:'迭代分配', emptyLabel:'未分配迭代',
+          choices:[['assigned','已分配迭代'],['all','全部']], test:scopeIncludes },
+        textFilter('origin', '来源'), textFilter('proposer', '提出人')] : [
         exactFilter('status', '状态', task ? choices(store, 'status') : stages),
         ...(task ? [exactFilter('category', '分类', choices(store, 'category')), exactFilter('priority', '优先级', priorities)] :
           [textFilter('version', '版本'), textFilter('participants', '参与人')]),
@@ -54,7 +62,7 @@ export function workWorkspace(store, redraw, navigate) {
 
   function records(page) {
     const fields = definitions(page);
-    return store.all(kindOf(page)).filter(record => page === 'task' || !!record.fields.version === (page === 'req'))
+    return store.all(kindOf(page)).filter(record => page === 'task' || (page === 'reqpool' ? scopeIncludes(record, filters[page].assignment) : !!record.fields.version))
       .filter(record => matches(record, fields, filters[page])).sort(byStart);
   }
 
@@ -155,20 +163,22 @@ export function workWorkspace(store, redraw, navigate) {
       const groupItems = itemsByStatus.get(id);
       const tone = knownLaneTones.get(id) || lanePalette[order.get(id) % lanePalette.length];
       const key = page + ':' + id;
-      const limit = shown.get(key) || PAGE_SIZE;
+      const limit = Math.min(shown.get(key) || PAGE_SIZE, Math.max(PAGE_SIZE, groupItems.length));
+      shown.set(key, limit);
+      const count = page === 'task' && store.hasMore ? store.columnTotal(id) ?? groupItems.length : groupItems.length;
       boardItems.set(key, { records: groupItems, selectedId, renderCard });
       const width = Number(widths[id]);
       const columnStyle = Number.isFinite(width) && width > 0 ? ` style="--col-width:${width}px"` : '';
       const minimum = Number(config.minimums?.[page]?.[id]) || 0;
       return `<section class="board-column" data-column="${esc(id)}" data-lane-tone="${tone}"${columnStyle}>
         <header class="board-column-head">
-          <h3 title="${esc(label)}">${esc(label)}</h3><span class="count">${groupItems.length}</span>
+          <h3 title="${esc(label)}">${esc(label)}</h3><span class="count">${count}</span>
           <button type="button" class="board-column-resize" data-action="work-resize:${esc(id)}" data-min-width="${minimum}"
             title="拖动调整列宽" aria-label="调整「${esc(label)}」列宽" aria-keyshortcuts="ArrowLeft ArrowRight"></button>
         </header>
-        <div class="column-scroll" data-column-scroll="${esc(key)}" data-remaining="${Math.max(0, groupItems.length - limit)}">
+        <div class="column-scroll" data-column-scroll="${esc(key)}" data-remaining="${Math.max(0, count - limit)}">
           ${groupItems.length ? groupItems.slice(0, limit).map(item => renderCard(item, selectedId)).join('') : '<p class="column-empty">暂无卡片</p>'}
-          ${groupItems.length > limit ? button('work-more:' + key, '加载更多卡片', 'down') : ''}
+          ${count > limit ? button('work-more:' + key, '加载更多卡片', 'down') : ''}
         </div></section>`;
     }).join('')}</div>`;
   }
@@ -179,11 +189,24 @@ export function workWorkspace(store, redraw, navigate) {
     const more = column?.querySelector('[data-action^="work-more:"]');
     if (!items || !more) return;
     const start = shown.get(key) || PAGE_SIZE;
+    if (key.startsWith('task:') && store.hasMore && items.records.length <= start) {
+      if (more.disabled) return;
+      more.disabled = true;
+      const id = key.slice(5);
+      shown.set(key, start + PAGE_SIZE);
+      void store.extendColumn(id, start + PAGE_SIZE).catch(error => {
+        more.disabled = false;
+        shown.set(key, start);
+        say(problemText(error));
+      });
+      return;
+    }
     const end = Math.min(start + PAGE_SIZE, items.records.length);
     const previous = more.previousElementSibling;
     more.insertAdjacentHTML('beforebegin', items.records.slice(start, end).map(item => items.renderCard(item, items.selectedId)).join(''));
     shown.set(key, end);
-    const remaining = items.records.length - end;
+    const count = key.startsWith('task:') && store.hasMore ? store.columnTotal(key.slice(5)) : undefined;
+    const remaining = (count ?? items.records.length) - end;
     column.dataset.remaining = remaining;
     if (document.activeElement === more) previous?.nextElementSibling?.querySelector('.link-button')?.focus({ preventScroll: true });
     if (!remaining) more.remove();
@@ -391,6 +414,7 @@ export function workWorkspace(store, redraw, navigate) {
   function capture(root) {
     cancelDrag?.();
     cancelDrag = null;
+    boardItems.clear();
     for (const calendar of Object.values(calendars)) calendar.disconnect();
     calendarScroll(root);
     const timeline = root.querySelector('.gantt');
@@ -497,7 +521,7 @@ export function workWorkspace(store, redraw, navigate) {
     board.addEventListener('pointerdown', event => {
       if (drag || board.classList.contains('resizing-columns') || event.button !== 0 || !event.isPrimary || event.pointerType === 'touch') return;
       const card = event.target.closest('[data-movable]');
-      if (!card || moving.has(card.dataset.dragId) || event.target.closest('summary, button:not(.link-button, .board-card)')) return;
+      if (!card || moving.has(card.dataset.dragId) || event.target.closest('.iteration-members-panel, summary, button:not(.link-button, .board-card)')) return;
       drag = { card, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY };
     }, options);
     board.addEventListener('pointerleave', () => {
@@ -563,7 +587,6 @@ export function workWorkspace(store, redraw, navigate) {
 
   return {
     render, open, capture, connect, closeInspector, changeProperty, definitions, taskStatuses,
-    clearBoardItems() { boardItems.clear(); },
     calendarRange(page = 'task') { return calendars[page]?.visibleRange(); },
     taskStatuses, selectedColumnIds,
     setTaskColumns: columns => saveBoard(config => ({ ...config, columns }), { refresh: false }),
@@ -590,7 +613,7 @@ export function workWorkspace(store, redraw, navigate) {
         const kind = kindOf(page);
         if (kind === 'requirement' && !store.all('project').some(item => item.fields.enabled !== false)) {
           navigate('basic');
-          say('请先在基础设置中创建或启用项目');
+          say('请先在字典中创建或启用项目');
           return;
         }
         const start = views[page] === 'calendar' ? calendars[page].selected : undefined;
@@ -617,7 +640,7 @@ export function workWorkspace(store, redraw, navigate) {
       if (key === 'work-complete') {
         const item = store.get(value);
         if (!isDone(item) && !activeStatuses(store).some(status => status.id === 'done')) {
-          throw new Error('请先在基础设置启用「已完成」状态');
+          throw new Error('请先在字典启用「已完成」状态');
         }
         await store.save('task', { ...item.fields, status: isDone(item) ? defaultStatus(store) : 'done' }, value);
       }

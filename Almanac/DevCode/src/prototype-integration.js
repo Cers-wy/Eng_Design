@@ -1,3 +1,5 @@
+import { taskBoardCache } from './work/board-cache.js';
+import { readBatches } from './core/batches.js';
 import { skeleton } from './core/skeleton.js';
 import './styles/prototype-integration.css';
 import 'virtual:scoped-legacy.css';
@@ -7,7 +9,7 @@ import { call } from './core/api.js';
 import { createStore } from './core/store.js';
 import { closeFilter, matches, openFilter } from './core/forms.js';
 import { installPickers } from './core/pickers.js';
-import { paginate, paginationControls } from './core/pagination.js';
+import { PAGE_SIZE, paginate, paginationControls } from './core/pagination.js';
 import { workspaceSearch } from './core/workspace-search.js';
 import { button, checkbox, dialogButton, esc, field, icon, openModal, problemText, say, select, today, toDate } from './core/ui.js';
 import { ledger, invoiceFilters } from './invoices/ledger.js';
@@ -27,16 +29,15 @@ import { describeRecord, statusLabel, unclassified } from './prototype-records.j
 
 const pages = { tasks: 'task', 'req-pool': 'reqpool', requirements: 'req' };
 const savedViews = { tasks: 'taskView', requirements:'iterationPlanView' };
-const ganttSettingsKeys = { task: 'taskGanttSettings', req: 'requirementGanttSettings' };
-const defaultGanttGroup = { task: 'project', req: 'version' };
+const ganttSettingsKeys = { task: 'taskGanttSettings', req: 'requirementGanttSettings', iteration:'iterationGanttSettings' };
+const defaultGanttGroup = { task: 'project', req: 'version', iteration:'' };
 const ganttChoices = type => [['', '不分组'], ['status', '按状态'], ['project', '按项目'],
   type === 'task' ? ['category', '按分类'] : ['version', '按迭代']];
 const savedFilters = { 'req-pool': 'reqPoolFilters', tasks: 'taskFilters', requirements: 'iterationPlanFilters', invoices: 'invoiceFilters' };
-const toolPages = [['prototypes', '原型', 'prototype-layout'], ['documents', '文档', 'document-book'], ['basic', '基础设置', 'basic-settings'],
-  ['tools', '拓展工具', 'tools'], ['settings', '设置', 'settings']];
-const labelId = id => String(id).slice(0, 8);
-const taskBoardReuseMs = 20_000;
-const taskBoardReuseCardLimit = 160;
+const toolPages = [['prototypes', '原型', 'prototype-layout'], ['documents', '文档', 'document-book'], ['basic', '字典', 'basic-settings'],
+  ['tools', '工具', 'tools'], ['settings', '设置', 'settings']];
+import { drawNavigation } from './core/nav-icons.js';
+const ganttVirtualizationThreshold = 160;
 const innerScroller = '.board-view, .gantt-scroller, .invoice-table-scroll';
 
 export function bindAlmanac(ui) {
@@ -60,8 +61,7 @@ export function bindAlmanac(ui) {
   let ganttWindow;
   let scheduling = false;
   let hydrated = false;
-  let cachedTaskBoard;
-  let evictTaskBoard;
+  const taskBoard = taskBoardCache();
   function markupSignature(text) {
     let h1 = 0x811c9dc5;
     let h2 = 0x9e3779b9;
@@ -72,28 +72,6 @@ export function bindAlmanac(ui) {
     }
     return `${text.length}:${h1 >>> 0}:${h2 >>> 0}`;
   }
-  function releaseTaskBoard() {
-    clearTimeout(evictTaskBoard);
-    evictTaskBoard = undefined;
-    if (cachedTaskBoard && !cachedTaskBoard.host.isConnected) cachedTaskBoard.host.replaceChildren();
-    cachedTaskBoard = undefined;
-    if (state.activeNav !== 'tasks' || state.activeView !== 'board') work.clearBoardItems();
-  }
-  function renderTaskBoard(canvas, markup) {
-    clearTimeout(evictTaskBoard);
-    evictTaskBoard = undefined;
-    const signature = markupSignature(markup);
-    // Signature includes the effective data, selection, filters, column widths
-    // and lazy-load limits without retaining the raw HTML string.
-    if (cachedTaskBoard?.signature === signature) {
-      if (cachedTaskBoard.host.parentElement !== canvas) canvas.replaceChildren(cachedTaskBoard.host);
-      return;
-    }
-    releaseTaskBoard();
-    canvas.innerHTML = markup;
-    const host = canvas.firstElementChild;
-    if (host && host.querySelectorAll('[data-work-card]').length <= taskBoardReuseCardLimit) cachedTaskBoard = { host, signature };
-  }
   let previousLocation = '';
   const positions = new Map();
   const listPages = new Map();
@@ -101,7 +79,14 @@ export function bindAlmanac(ui) {
   const inspectorGroups = new Map();
   let defaultOrigin;
   const dataScope = () => {
+    if (state.activeNav === 'tasks' && state.activeView === 'board') return 'task-board';
+    if (state.activeNav === 'basic') return 'basic-' + basic.group;
     if (state.activeNav === 'prototypes') return 'documents';
+    if (state.activeNav === 'req-pool') {
+      const range = store.preferences.reqPoolFilters?.assignment;
+      const scope = range === 'assigned' ? 'req-pool-assigned' : range === 'all' ? 'req-pool-all' : 'req-pool';
+      return keywordFor('req-pool') ? scope + ':search' : scope;
+    }
     if (state.activeNav === 'tasks' && state.activeView === 'calendar') {
       const range = typeof work !== 'undefined' ? work?.calendarRange('task') : null;
       return range ? `task-calendar:${range[0]}:${range[1]}` : 'task-calendar';
@@ -116,7 +101,7 @@ export function bindAlmanac(ui) {
     // Only materialize view-model wrappers for the active scope's actual consumers.
     state.tasks = scope === 'tasks'
       ? records('tasks').map(record => describeRecord(store, record)) : [];
-    state.reqPool = scope === 'req-pool'
+    state.reqPool = scope.startsWith('req-pool')
       ? records('req-pool').map(record => describeRecord(store, record)) : [];
     state.requirements = [];
     state.invoices = scope === 'invoices'
@@ -125,6 +110,7 @@ export function bindAlmanac(ui) {
     error = undefined;
     renderAll();
   }, dataScope);
+  const labelId=id=>store.get(id)?.fields.code||'—';
   let documents;
   let documentsLoading;
   let prototypes;
@@ -145,6 +131,7 @@ export function bindAlmanac(ui) {
   const basic = basicSettings(store, renderAll);
   const settings = settingsWorkspace(store, renderAll, () => documents?.invalidate());
   const tools = toolsWorkspace(renderAll, {
+    number:key=>store.preferences.businessNumbers?.[key]||'',
     navigateTool: key => navigateTo('tools', true, 'tool:' + key),
   });
   const work = workWorkspace(store, renderAll, page => go(page === 'basic' ? page : 'tasks', page === 'task' ? 'calendar' : undefined));
@@ -162,7 +149,7 @@ export function bindAlmanac(ui) {
   const viewTools = document.getElementById('view-tools');
   const headerSearch = workspaceSearch('workspace-keyword', '搜索名称');
   const filterHome = els.btnFilter.parentElement;
-  const searchLabels = { tasks: '搜索任务主题', 'req-pool': '搜索需求主题', requirements: '搜索版本编号或目标',
+  const searchLabels = { tasks: '搜索任务主题', 'req-pool': '搜索需求主题或内容', requirements: '搜索版本编号或目标',
     invoices: '搜索发票名称', basic: '搜索资料名称' };
   els.btnFilter.setAttribute('data-tauri-drag-region', 'false');
   els.btnFilter.setAttribute('aria-haspopup', 'dialog');
@@ -172,11 +159,12 @@ export function bindAlmanac(ui) {
     `<div class="invoice-toolbar-actions" role="group" aria-label="发票批量操作" hidden>
       ${action('invoice-recognize', '识别选中发票', 'scan')}
       ${action('invoice-delete', '删除选中发票', 'trash')}
-      ${action('invoice-print', '合并打印 / 导出 PDF', 'print')}
+      ${action('invoice-xlsx','导出','download')}
+      ${action('invoice-print', '打印', 'print')}
     </div>`);
   const ganttOptionsButton = viewTools.querySelector('[data-action="almanac-gantt-options"]');
   const invoiceActions = viewTools.querySelector('.invoice-toolbar-actions');
-  const selectedActions = invoiceActions.querySelectorAll('[data-action="invoice-recognize"], [data-action="invoice-delete"]');
+  const selectedActions = invoiceActions.querySelectorAll('[data-action="invoice-xlsx"], [data-action="invoice-recognize"], [data-action="invoice-delete"]');
 
   for (const [key, title, glyph] of toolPages) {
     icons[glyph] = icon(glyph, 'ico');
@@ -188,7 +176,7 @@ export function bindAlmanac(ui) {
   modules.tasks.views.push({ id: 'calendar', label: '日历视图', icon: 'calendar' });
   modules['req-pool'].views.push({ id: 'cards', label: '卡片视图', icon: 'cards' });
   Object.assign(modules.requirements, { title:'迭代', createLabel:'新建迭代',
-    views:[{id:'board',label:'看板视图',icon:'board'},{id:'list',label:'列表视图',icon:'list'}] });
+    views:[{id:'board',label:'看板视图',icon:'board'},{id:'list',label:'列表视图',icon:'list'},{id:'gantt',label:'甘特图视图',icon:'gantt'}] });
   for (const key of ['req-pool','requirements']) {
     const nav=Array.from(els.sidebarNav.querySelectorAll('[data-nav]')).find(item=>item.dataset.nav===key);
     nav.querySelector('.nav-label').textContent=modules[key].title;
@@ -208,21 +196,17 @@ export function bindAlmanac(ui) {
     item.setAttribute('aria-label', item.querySelector('.nav-label').textContent);
     item.querySelector('svg')?.setAttribute('aria-hidden', 'true');
   }
-  const managementNav = document.createElement('details');
-  managementNav.className = 'nav-group';
-  managementNav.open = true;
   const navItem = ([page, label, glyph]) => `<button type="button" class="nav-item"
       data-nav="${page}" aria-label="${label}" data-tooltip="${label}" data-tooltip-pos="right">
       ${icons[glyph]}<span class="nav-label">${label}</span></button>`;
-  managementNav.innerHTML = `<summary aria-label="管理"><span class="nav-group-title">管理</span>${icons.chevDown}</summary>
-    <div class="nav-group-items">${toolPages.slice(2, -1).map(navItem).join('')}</div>`;
-  els.sidebarNav.querySelector('[data-nav="req-pool"]').parentElement
-    .insertAdjacentHTML('beforeend', toolPages.slice(0, 2).map(navItem).join(''));
-  const navItems = document.createElement('div');
-  navItems.className = 'sidebar-nav-items';
-  navItems.append(...els.sidebarNav.children, managementNav);
-  els.sidebarNav.append(navItems);
+  els.sidebarNav.querySelector('[data-nav="requirements"]')
+    .insertAdjacentHTML('afterend', toolPages.slice(0, 2).map(navItem).join(''));
+  els.sidebarNav.insertAdjacentHTML('beforeend', `<details class="nav-group" open>
+    <summary aria-label="管理"><span class="nav-group-title">管理</span>${icons.chevDown}</summary>
+    <div class="nav-group-items">${toolPages.slice(2, -1).map(navItem).join('')}</div>
+  </details>`);
   els.sidebarNav.insertAdjacentHTML('afterend', `<footer class="sidebar-settings">${navItem(toolPages.at(-1))}</footer>`);
+  drawNavigation(els.sidebarNav.parentElement,modules,icons);
   const sidebarToggle = document.querySelector('[data-action="toggle-sidebar"]');
   let sidebarPersisted = false;
   let sidebarSave = Promise.resolve();
@@ -236,12 +220,12 @@ export function bindAlmanac(ui) {
     const target = dataScope();
     if (!force && attemptedScope === target) return pendingLoad;
     if (attemptedScope !== target) {
+      for (const key of listPages.keys()) if (key.startsWith(state.activeNav + ':')) listPages.delete(key);
       state.tasks = [];
       state.reqPool = [];
       state.requirements = [];
       state.invoices = [];
-      if (target !== 'requirements' && target !== 'req-pool') iterations.clearCache();
-      if (target !== 'tasks' && !cachedTaskBoard) work.clearBoardItems();
+      if (target !== 'requirements' && !target.startsWith('req-pool')) iterations.clearCache();
     }
     attemptedScope = target;
     ready = store.scope === target && !error;
@@ -280,8 +264,8 @@ export function bindAlmanac(ui) {
 
   function records(page) {
     const kind = page === 'tasks' ? 'task' : page === 'invoices' ? 'invoice' : 'requirement';
-    const records = store.all(kind).filter(record => kind !== 'requirement' || Boolean(record.fields.version) === (page === 'requirements'));
-    return kind === 'invoice' ? records.reverse() : records;
+    const records = store.all(kind).filter(record => page !== 'requirements' || Boolean(record.fields.version));
+    return records;
   }
 
   function filterDefinitions(page) {
@@ -292,7 +276,7 @@ export function bindAlmanac(ui) {
     const type = pages[page];
     if (!type) return [];
     const definitions = work.definitions(type);
-    if (type === 'reqpool') return definitions.map(definition => definition.choices ? { ...definition, multiple: true } : definition);
+    if (type === 'reqpool') return definitions.map(definition => definition.choices && definition.key !== 'assignment' ? { ...definition, multiple: true } : definition);
     if (!savedFilters[page]) return definitions;
     const statusChoices = statuses(type).filter(([id]) => !id || type === 'req' || nameOf(store, id));
     const statusIds = new Set(statusChoices.map(([id]) => id));
@@ -353,8 +337,31 @@ export function bindAlmanac(ui) {
     }
   }
 
+  // Grouped timelines, filters and dependency editing need a complete index.
+  // Ordinary lists keep just the pages requested so far.
+  function needsIndex() {
+    const page = state.activeNav;
+    if (page === 'basic') return basic.keyword || basic.hasMoreFilters;
+    if (page === 'invoices' && state.activeView !== 'all') return true;
+    if (['gantt','source'].includes(state.activeView)) return true;
+    return state.filterValue !== '全部' || Object.keys(activeFilters(page)).some(key => key !== 'assignment');
+  }
+
+  function completeIndex(through) {
+    const target = dataScope();
+    ready = false;
+    const request = store.extend(through).catch(problem => {
+      if (pendingLoad === request && target === dataScope()) { error = problemText(problem); renderAll(); }
+    });
+    pendingLoad = request;
+  }
+
   function beforeRender() {
     if (attemptedScope !== dataScope()) void load();
+    if (ready && store.hasMore) {
+      if (needsIndex()) completeIndex();
+      else if (state.activeNav === 'basic' && basic.page * PAGE_SIZE >= store.loaded) completeIndex((basic.page + 1) * PAGE_SIZE);
+    }
     els.workspaceBody.classList.remove('overview-motion');
     renderedPage = undefined;
     const location = state.activeNav + ':' + state.activeView;
@@ -364,7 +371,6 @@ export function bindAlmanac(ui) {
     if (pageChanged && previousPage === 'documents') documents?.unmountToolbar();
     if (pageChanged && previousPage === 'settings') settings.unmount();
     if (pageChanged && previousPage === 'prototypes') prototypes?.unmount();
-    if (pageChanged && (previousPage === 'requirements' || (previousPage === 'tasks' && !cachedTaskBoard))) work.clearBoardItems();
     if (pageChanged) {
       if (state.activeNav !== 'tasks') state.tasks = [];
       if (state.activeNav !== 'req-pool') state.reqPool = [];
@@ -384,14 +390,7 @@ export function bindAlmanac(ui) {
       positions.set(previousLocation, { main: [canvas.scrollLeft, canvas.scrollTop], inner: scroll && [scroll.scrollLeft, scroll.scrollTop] });
       work.capture(canvas);
     }
-    if (cachedTaskBoard?.host.isConnected) {
-      // Only one board can survive a quick view switch. Release it even if no new page is opened.
-      if (cachedTaskBoard.host.querySelectorAll('[data-work-card]').length > taskBoardReuseCardLimit) releaseTaskBoard();
-      else if (location !== 'tasks:board') {
-        clearTimeout(evictTaskBoard);
-        evictTaskBoard = setTimeout(releaseTaskBoard, taskBoardReuseMs);
-      }
-    }
+    if (previousLocation === 'tasks:board' && (location !== previousLocation || !ready)) taskBoard.leave();
     previousLocation = location;
     tools.setToolRoute(state.activeNav === 'tools' && state.activeView.startsWith('tool:')
       ? state.activeView.slice(5) : undefined);
@@ -408,18 +407,15 @@ export function bindAlmanac(ui) {
     }
     state.sidebarCollapsed = compactSidebar.matches || sidebarPersisted;
     state.inspectorOpen = overviewModes[narrowWorkspace.matches ? 'narrow' : 'wide'];
-    if (pageChanged) {
-      if (state.activeNav !== 'requirements') iterations.clearLocation();
-      const item = [...els.sidebarNav.parentElement.querySelectorAll('[data-nav]')].find(button => button.dataset.nav === state.activeNav);
-      const group = item?.closest('details');
-      if (group) group.open = true;
-    }
+    if (pageChanged && state.activeNav !== 'requirements') iterations.clearLocation();
 
+    if (ready && state.selected && !store.get(state.selected.id) && store.hasMore && state.activeNav !== 'invoices') {
+      completeIndex();
+    }
     if (ready && state.selected) {
       const record=store.get(state.selected.id);
       if(!record || (record.kind==='requirement'&&
-        (state.activeNav==='req-pool'&&Boolean(record.fields.version)||
-         state.activeNav==='requirements'&&state.selected.type==='req'&&!record.fields.version))) state.selected=null;
+        state.activeNav==='requirements'&&state.selected.type==='req'&&!record.fields.version)) state.selected=null;
       else if (record.kind==='requirement') state.selected.type=record.fields.version?'req':'pool';
     }
   }
@@ -477,6 +473,11 @@ export function bindAlmanac(ui) {
     }
     if (page === 'requirements') {
       canvas.classList.add('almanac-view');
+      if(view==='gantt'){
+        const rows=iterations.timeline(activeFilters(page));
+        ui.renderGanttView(groupTimeline(rows,'iteration'),'iteration');
+        return true;
+      }
       canvas.innerHTML = view==='board' ? iterations.board(activeFilters(page),work.renderBoard) :
         iterations.summary(activeFilters(page),pageRows);
       return true;
@@ -505,7 +506,7 @@ export function bindAlmanac(ui) {
         selectedId: state.selected?.id,
         addRequirements: true,
       })}</div>`;
-      if (page === 'tasks') renderTaskBoard(canvas, markup);
+      if (page === 'tasks') taskBoard.render(canvas, markup, markupSignature(markup));
       else canvas.innerHTML = markup;
       return true;
     }
@@ -525,7 +526,7 @@ export function bindAlmanac(ui) {
       canvas.classList.add('almanac-view');
       const items = filtered(page).filter(item => state.filterValue === '全部' || statusLabel(store, item) === state.filterValue);
       canvas.innerHTML = `<section class="pool-card-view"><header class="board-col-head">
-        <span>需求</span><span class="list-group-count">${items.length}</span></header>
+        <span>需求</span><span class="list-group-count">${store.hasMore ? store.total : items.length}</span></header>
         <div class="pool-card-grid">${pageRows(items).map(item => work.renderCard(item, state.selected?.id)).join('')}</div></section>`;
       return true;
     }
@@ -545,7 +546,7 @@ export function bindAlmanac(ui) {
 
   function timeline(items, type) {
     const now = today();
-    const scope = type === 'task' ? state.tasks : state.requirements;
+    const scope = type === 'task' ? state.tasks : items;
     const range = (scope.length ? scope : items).flatMap(item => [item.startDate, item.endDate]).filter(Boolean).sort();
     const { date } = ganttSettings(type);
     const anchor = date || range.at(0) || now;
@@ -560,7 +561,7 @@ export function bindAlmanac(ui) {
     if (!by) return items;
     const buckets = new Map();
     for (const item of items) {
-      const fields = store.get(item.id).fields;
+      const fields = type==='iteration'?item:store.get(item.id).fields;
       const label = by === 'status' ? item.status : by === 'version' ? item.release :
         nameOf(store, fields[by]) || unclassified;
       if (!buckets.has(label)) buckets.set(label, []);
@@ -579,8 +580,8 @@ export function bindAlmanac(ui) {
       records(page).filter(record => statusLabel(store, record) === key).length, colors[key] || '#8d8d91']);
     return {
       tasks: count('tasks', statuses('task').map(([, label]) => label)),
-      reqs: [['需求待纳入',state.reqPool.length,'#36b5c4'],
-        ...iterationStages.map(([id,label])=>['迭代·'+label,iterations.all().filter(item=>item.stage===id).length,colors[label]||'#8d8d91'])],
+      reqs: [['需求待纳入',store.overview?.pendingPool ?? state.reqPool.length,'#36b5c4'],
+        ...iterationStages.map(([id,label])=>['迭代·'+label,store.overview?.iterationStages?.[id] ?? 0,colors[label]||'#8d8d91'])],
       invoices: count('invoices', invoiceStatuses.filter(value => value !== '识别中')),
     };
   }
@@ -660,6 +661,18 @@ export function bindAlmanac(ui) {
       const names = ids => ids.map(key => nameOf(store,key) || key).join('、') || '—';
       const next = store.all(selected.kind).filter(item => item.fields.dependencies?.includes(id)).map(item => item.id);
       props.insertAdjacentHTML('beforeend', `<dt>前置依赖</dt><dd>${esc(names(f.dependencies || []))}</dd><dt>后置依赖</dt><dd>${esc(names(next))}</dd>`);
+      if (store.hasMore) {
+        const following = props.lastElementChild;
+        const previous = following.previousElementSibling.previousElementSibling;
+        following.textContent = '读取中…';
+        const current = () => following.isConnected && state.selected?.id === id;
+        void readBatches(offset => call('work_links', { id, offset }), current).then(batch => {
+          if (!batch || !current()) return;
+          const links = new Map(batch.records.map(link => [link.id, link.title]));
+          previous.textContent = (f.dependencies || []).map(key => links.get(key) || key).join('、') || '—';
+          following.textContent = batch.records.filter(link => link.following).map(link => link.title).join('、') || '—';
+        }).catch(() => { if (current()) following.textContent = '读取失败，请重新打开'; });
+      }
     }
     const related = selected.kind === 'task' ? store.get(selected.source) : undefined;
     const sourceSlot = els.detailDrawer.querySelector('[data-work-source]');
@@ -688,7 +701,7 @@ export function bindAlmanac(ui) {
   }
 
   function virtualizeTimeline(items, renderRow) {
-    if (items.length <= taskBoardReuseCardLimit) return;
+    if (items.length <= ganttVirtualizationThreshold) return;
     ganttPlan = { ...planGanttRows(items), renderRow };
     return ganttPlan.markup;
   }
@@ -696,14 +709,17 @@ export function bindAlmanac(ui) {
   function bindTimeline(scroller) {
     scroller.style.setProperty('--gantt-label-width', '270px');
     const barAnchors = new Map();
-    const type = state.activeNav === 'tasks' ? 'task' : 'req';
-    const items = type === 'task' ? state.tasks : state.requirements;
+    const type = state.activeNav === 'tasks' ? 'task' : 'iteration';
+    const items = type === 'task' ? state.tasks : iterations.timeline(activeFilters('requirements'));
+    const versions=new Map(type==='iteration'?items.map(item=>[item.id,item]):[]);
     const window = timeline(items, type);
     const last = today(shiftDay(toDate(window.start), window.days - 1));
     const body = scroller.querySelector('.gantt-body');
     const gridWidth = Number(scroller.dataset.days) * 38;
     const visibleBars = new Map();
     function rangeFor(id) {
+      const version=versions.get(id);
+      if(version)return [version.startDate,version.endDate];
       const { fields } = store.get(id);
       return [fields.start || fields.end, fields.end || fields.start];
     }
@@ -716,7 +732,7 @@ export function bindAlmanac(ui) {
         return;
       }
       Object.assign(bar.dataset, { workCard: id, start, end });
-      bar.title = `${store.get(id).fields.title} · ${start} 至 ${end}`;
+      bar.title = `${versions.get(id)?.title || store.get(id).fields.title} · ${start} 至 ${end}`;
       bar.setAttribute('aria-description', '拖动或按左右方向键调整排期');
       if (!ganttPlan) visibleBars.set(id, bar);
     }
@@ -730,7 +746,7 @@ export function bindAlmanac(ui) {
       for (const bar of scroller.querySelectorAll('.gantt-bar')) decorate(bar);
     }
     // Only produce connector geometry for endpoints that have actual links.
-    const edges = items.flatMap(({ id }) => visibleBars.has(id) ?
+    const edges = type==="iteration"?[]:items.flatMap(({ id }) => visibleBars.has(id) ?
       (store.get(id).fields.dependencies || []).filter(parent => visibleBars.has(parent)).map(parent => [parent, id]) : []);
     const endpointIds = new Set(edges.flat());
     for (const id of endpointIds) {
@@ -763,6 +779,7 @@ export function bindAlmanac(ui) {
       scheduling = true;
       const origin = store.requestedScope;
       try {
+        if(type==='iteration') {await iterations.shift(id,days);say('已更新迭代计划日期');return;}
         const changed = await call('move_schedule', { id, days });
         await store.loadIfActive(origin);
         say(changed > 1 ? `已调整 ${changed} 项排期` : changed ? '已更新排期' : '排期受前置依赖限制');
@@ -819,9 +836,23 @@ export function bindAlmanac(ui) {
     }
   }
 
+  function listGroupTotals(items) {
+    const counts = new Map();
+    if (store.hasMore && store.statusCounts) {
+      const kind = state.activeNav === 'tasks' ? 'task' : 'requirement';
+      for (const [status, count] of Object.entries(store.statusCounts)) {
+        const label = statusLabel(store, { kind, fields: { status, version: status !== '__pool' } });
+        counts.set(label, (counts.get(label) || 0) + count);
+      }
+    } else {
+      for (const item of items) counts.set(item.status, (counts.get(item.status) || 0) + 1);
+    }
+    return counts;
+  }
+
   function pageRows(items) {
     const key = state.activeNav + ':' + state.activeView;
-    const { rows, ...page } = paginate(items, listPages.get(key));
+    const { rows, ...page } = paginate(items, listPages.get(key), store.hasMore ? store.total : undefined);
     listPages.set(key, page.page);
     renderedPage = page;
     return rows;
@@ -855,7 +886,6 @@ export function bindAlmanac(ui) {
       wrapper.append(heading);
       canvas.insertAdjacentHTML('beforeend', `<footer class="invoice-footer">
         <span role="status" data-selected-invoices></span>
-        <button type="button" class="link-button" data-action="invoice-print" hidden>合并打印</button>
         <div class="invoice-progress" hidden><span role="status" data-recognition-progress></span>
           ${action('invoice-cancel', '取消剩余识别', 'close')}</div>
         <div data-invoice-pagination></div>
@@ -887,7 +917,6 @@ export function bindAlmanac(ui) {
     page.checked = checked > 0 && checked === checks.length;
     page.indeterminate = checked > 0 && checked < checks.length;
     canvas.querySelector('[data-selected-invoices]').textContent = `已选 ${selected} 张`;
-    canvas.querySelector('.invoice-footer [data-action="invoice-print"]').hidden = !selected;
   }
 
   function updateInvoiceProgress() {
@@ -901,6 +930,7 @@ export function bindAlmanac(ui) {
   }
 
   function updateInvoiceView(renderRows) {
+    if (store.hasMore) return renderAll();
     closeFilter();
     previousLocation = state.activeNav + ':' + state.activeView;
     renderRows();
@@ -920,7 +950,7 @@ export function bindAlmanac(ui) {
       els.btnCreate.dataset.tooltip = label + ' (C)';
     }
     els.btnDisplay.hidden = true;
-    ganttOptionsButton.hidden = page !== 'tasks';
+    ganttOptionsButton.hidden = page !== 'tasks' && page!=='requirements';
     els.btnDisplay.disabled = !ready || view !== 'board';
     ganttOptionsButton.disabled = !ready || view !== 'gantt';
     invoiceActions.hidden = page !== 'invoices';
@@ -972,6 +1002,10 @@ export function bindAlmanac(ui) {
     if (!ready) return;
     const page = {task:'tasks',pool:'req-pool',req:'requirements',invoice:'invoices'}[type];
     if (page && page !== state.activeNav) return navigateTo(page,true,undefined,()=>create(type,status));
+    if (type !== 'invoice' && store.hasMore) {
+      run(async () => { if (await store.extend()) create(type, status); });
+      return;
+    }
     const origin = recordOrigin();
     if (type === 'invoice') {
       dismissWorkDetail();
@@ -981,7 +1015,7 @@ export function bindAlmanac(ui) {
     const kind = type === 'task' ? 'task' : 'requirement';
     if (kind === 'requirement' && !store.all('project').some(item => item.fields.enabled !== false)) {
       go('basic');
-      say('请先在基础设置中创建或启用项目');
+      say('请先在字典中创建或启用项目');
       return;
     }
     if (type === 'req') { dismissWorkDetail(); run(() => iterations.create(origin, status)); return; }
@@ -1065,6 +1099,10 @@ export function bindAlmanac(ui) {
     const save = filterSave.then(async () => {
       const saved = store.preferences[preference] || {};
       const next = change(saved);
+      if(page==='invoices' && next && invoices.selected().length){
+        invoices.clearSelection();say('筛选已更改，已清空发票选择');
+        if(state.activeNav===page)updateInvoiceSelection();
+      }
       if (next) await store.preference(preference, next, { refresh: false });
       if (redraw && state.activeNav === page) renderAll();
     });
@@ -1146,7 +1184,7 @@ export function bindAlmanac(ui) {
 
   function ganttOptions(trigger) {
     const page = state.activeNav;
-    const type = page === 'tasks' ? 'task' : 'req';
+    const type = page === 'tasks' ? 'task' : 'iteration';
     const { group, date } = ganttSettings(type);
     openModal('甘特图分组与日期', select('分组方式', 'group', group, ganttChoices(type)) +
       field('定位日期', 'date', date, 'date', 'max="9999-12-31"'), {
@@ -1183,7 +1221,7 @@ export function bindAlmanac(ui) {
     }
     const collapsed = !sidebarPersisted;
     sidebarPersisted = state.sidebarCollapsed = collapsed;
-    els.shell.classList.toggle('sidebar-collapsed', collapsed);
+    ui.renderSidebarState();
     hideTooltip();
     closeFilter();
     syncSidebarControls();
@@ -1251,7 +1289,12 @@ export function bindAlmanac(ui) {
       return true;
     }
     if (command.startsWith('iteration-')) {
+      if (command === 'iteration-detail' || command === 'iteration-edit') dismissWorkDetail();
       if(ready) run(() => iterations.action(command, value, trigger, renderAll));
+      return true;
+    }
+    if (command === 'invoice-open' && ready && store.hasMore && !store.get(value)) {
+      run(async () => { if (await store.extend()) handle(key, trigger); });
       return true;
     }
     if (command.startsWith('invoice-')) {
@@ -1261,7 +1304,22 @@ export function bindAlmanac(ui) {
     }
     if (command === 'almanac-list-page') {
       const key = state.activeNav + ':' + state.activeView;
-      listPages.set(key, (listPages.get(key) || 0) + Number(value));
+      const next = (listPages.get(key) || 0) + Number(value);
+      if (store.hasMore && next * PAGE_SIZE >= store.loaded) {
+        trigger.disabled = true;
+        run(async () => {
+          try {
+            if (await store.extend((next + 1) * PAGE_SIZE) && key === state.activeNav + ':' + state.activeView) {
+              listPages.set(key, next);
+              const scroll = els.mainCanvas.querySelector('.invoice-table-scroll') ?? els.mainCanvas;
+              scroll.scrollTo(0, 0);
+              renderAll();
+            }
+          } finally { trigger.disabled = false; }
+        });
+        return true;
+      }
+      listPages.set(key, next);
       if (state.activeNav === 'invoices') els.mainCanvas.querySelector('.invoice-table-scroll')?.scrollTo({ top: 0 });
       else els.mainCanvas.scrollTo(0, 0);
       renderAll();
@@ -1293,6 +1351,10 @@ export function bindAlmanac(ui) {
     if (command === 'work-delete' || command === 'almanac-delete') {
       const record = store.get(value);
       if (record) deleteWork(store, record);
+      return true;
+    }
+    if (store.hasMore && command === 'almanac-edit') {
+      run(async () => { if (await store.extend()) handle(key, trigger); });
       return true;
     }
     if (command === 'almanac-edit') { editFromDetail(value, trigger); return true; }
@@ -1398,12 +1460,22 @@ export function bindAlmanac(ui) {
   return {
     pagePane, beforeRender, afterRender, renderExtra, timeline, groupTimeline, virtualizeTimeline, summary, handle, create, assign, editProperty, commands, searchCommands,
     pageRows, updateInvoiceView, preferredView,
+    listGroupTotals,
+    pageBeforeGrouping: () => state.activeView === 'list' && (state.activeNav === 'tasks' || state.activeNav === 'req-pool'),
     isReady: () => ready,
     overview: () => store.overview,
+    invoiceTotals: () => store.invoiceTotals,
     afterNavigation(callback) {
       const target = dataScope();
       if (ready && store.scope === target) callback();
-      else void Promise.resolve(pendingLoad).then(() => { if (dataScope() === target && ready && store.scope === target) callback(); });
+      else run(async () => {
+        let previous;
+        while (!ready && dataScope() === target && pendingLoad && previous !== pendingLoad) {
+          previous = pendingLoad;
+          await previous;
+        }
+        if (dataScope() === target && ready && store.scope === target) callback();
+      });
     }, rememberView, iterationCount: () => iterations.all().length,
     liveIterationCount: () => iterations.all().filter(x=>x.stage==='release').length,
     guardNavigation(nav, proceed) {
@@ -1421,6 +1493,6 @@ export function bindAlmanac(ui) {
       return record ? { type: state.selected.type, data: describeRecord(store, record) } : null;
     },
     groups: type => statuses(type).map(([, label]) => label),
-    legend: type => statuses(type).map(([, label]) => [label, colors[label] || '#8d8d91']),
+    legend: type => (type==="iteration"?iterationStages:statuses(type)).map(([, label]) => [label, colors[label] || '#8d8d91']),
   };
 }

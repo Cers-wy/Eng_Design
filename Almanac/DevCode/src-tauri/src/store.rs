@@ -272,17 +272,12 @@ impl Store {
                     vec![("work", "工作"), ("life", "生活"), ("feature", "需求")],
                 ),
             ] {
-                for (index, (id, title)) in records.into_iter().enumerate() {
-                    let code = format!(
-                        "{}-{:04}",
-                        if kind == "status" { "ST" } else { "CT" },
-                        index + 1
-                    );
+                for (id, title) in records {
                     insert_record(
                         &tx,
                         id,
                         kind,
-                        &json!({"title":title,"code":code,"note":"","enabled":true}),
+                        &json!({"title":title,"note":"","enabled":true}),
                         None,
                     )?;
                 }
@@ -321,10 +316,33 @@ impl Store {
 
     #[cfg(test)]
     pub fn snapshot(&self) -> Result<Value> {
-        self.snapshot_query(None, false, false, false, false, None)
+        self.snapshot_query(None, false, false, false, false, None, 0, "test")
     }
 
+    #[cfg(test)]
     pub fn snapshot_scope(&self, scope: &str) -> Result<Value> {
+        self.snapshot_page(scope, 0)
+    }
+
+    pub fn snapshot_page(&self, scope: &str, offset: u32) -> Result<Value> {
+        if matches!(scope, "iteration-plans" | "iteration-codes") {
+            let sql = if scope == "iteration-plans" {
+                "SELECT CASE WHEN j.type IN ('object','array') THEN j.value ELSE json_quote(j.value) END,count(*) OVER() FROM preferences p,json_each(p.value) j
+                 WHERE p.key='projectIterationPlans' ORDER BY j.key LIMIT 20 OFFSET ?1"
+            } else {
+                "SELECT json_array(entity,code),count(*) OVER() FROM business_numbers
+                 WHERE prefix='IT' ORDER BY entity LIMIT 20 OFFSET ?1"
+            };
+            let mut stmt = self.db.prepare_cached(sql).map_err(error)?;
+            let mut rows = stmt.query([offset]).map_err(error)?;
+            let mut records = Vec::new();
+            let mut total = 0_i64;
+            while let Some(row) = rows.next().map_err(error)? {
+                records.push(parse(row.get(0).map_err(error)?)?);
+                total = row.get(1).map_err(error)?;
+            }
+            return Ok(json!({"records":records,"total":total}));
+        }
         let (base_scope, date_range) = if let Some(rest) = scope.strip_prefix("task-calendar:") {
             let mut parts = rest.split(':');
             match (parts.next(), parts.next(), parts.next()) {
@@ -342,13 +360,25 @@ impl Store {
         } else {
             (scope, None)
         };
+        // Load full rich text only while searching the requirement pool.
+        let (base_scope, slim) = match base_scope {
+            "req-pool:search" => ("req-pool", false),
+            "req-pool-assigned:search" => ("req-pool-assigned", false),
+            "req-pool-all:search" => ("req-pool-all", false),
+            scope => (scope, true),
+        };
         let kinds: &[&str] = match base_scope {
             "home" | "settings" | "tools" => &[],
-            "tasks" => &["task", "project", "status", "category"],
+            "task-board" => &["project", "status", "category"],
+            lane if lane.starts_with("task-column:") => &["task"],
+            "tasks" => &["task"],
+            "req-pool" | "req-pool-assigned" | "req-pool-all" => &["requirement"],
+            "basic-project" => &["project"],
+            "basic-category" => &["category"],
+            "basic-status" => &["status"],
             "task-calendar" | "requirements" => {
                 &["task", "requirement", "project", "status", "category"]
             }
-            "req-pool" => &["requirement", "project", "status", "category"],
             "invoices" => &["invoice"],
             "documents" => &["project"],
             "basic" => &["project", "status", "category"],
@@ -358,13 +388,45 @@ impl Store {
             Some(kinds),
             base_scope == "requirements",
             base_scope == "req-pool",
-            base_scope == "task-calendar",
-            true,
+            matches!(base_scope, "task-calendar" | "req-pool-assigned"),
+            slim,
             date_range,
+            offset,
+            base_scope,
         )?;
-        if base_scope == "home" {
+        if base_scope == "task-board" && offset == 0 {
+            let counts: String = self
+                .db
+                .query_row(
+                    "SELECT json_group_object(status,n) FROM (
+                SELECT coalesce(json_extract(payload,'$.status'),'') status,count(*) n
+                FROM records WHERE kind='task' GROUP BY status)",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(error)?;
+            data["columns"] = parse(counts)?;
+        } else if base_scope == "invoices" && offset == 0 {
+            // Match invoiceRecognitionStatus for legacy invoices marked 待核对.
+            data["invoiceTotals"] = self.db.query_row("SELECT
+                coalesce(sum(cents) FILTER (WHERE direction<>'进项'),0),
+                coalesce(sum(cents) FILTER (WHERE direction='进项'),0),
+                count(*) FILTER (WHERE ocr='已识别' OR (ocr='待核对' AND EXISTS (
+                    SELECT 1 FROM json_each(payload) WHERE key IN
+                    ('number','date','buyer','seller','buyerTax','sellerTax','cents','netCents','taxCents')
+                    AND value IS NOT NULL AND value<>'')))
+                FROM (SELECT payload,coalesce(json_extract(payload,'$.direction'),'') direction,
+                json_extract(payload,'$.cents') cents,json_extract(payload,'$.ocr') ocr
+                FROM records WHERE kind='invoice')",[],|r| Ok(json!({
+                "out":r.get::<_,f64>(0)?/100.0,"in":r.get::<_,f64>(1)?/100.0,"recognized":r.get::<_,i64>(2)?
+            }))).map_err(error)?;
+        } else if base_scope == "home" {
             data["overview"] = self.workspace_overview(&data["preferences"])?;
-        } else if base_scope == "tasks" {
+            data["preferences"]
+                .as_object_mut()
+                .unwrap()
+                .remove("projectIterationPlans");
+        } else if base_scope == "tasks" || base_scope.starts_with("task-column:") {
             // A task may show a link to its source; read just the linked identities, not the demand module.
             let mut stmt = self
                 .db
@@ -374,16 +436,44 @@ impl Store {
                 coalesce(json_extract(r.payload,'$.project'),''),
                 coalesce(json_extract(r.payload,'$.version'),'')
                 FROM records r JOIN
-                (SELECT DISTINCT source FROM records WHERE kind='task' AND source IS NOT NULL) t
-                ON t.source=r.id WHERE r.kind='requirement'",
+                json_each(?1) t ON t.value=r.id WHERE r.kind='requirement'",
                 )
                 .map_err(error)?;
-            let rows = stmt.query_map([], |r| Ok(json!({"kind":"requirement","id":r.get::<_,String>(0)?,
+            let sources: Vec<_> = data["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|r| r["source"].as_str())
+                .collect();
+            let rows = stmt.query_map([json!(sources).to_string()], |r| Ok(json!({"kind":"requirement","id":r.get::<_,String>(0)?,
                 "fields":{"title":r.get::<_,String>(1)?,"project":r.get::<_,String>(2)?,"version":r.get::<_,String>(3)?}}))).map_err(error)?;
             data["relatedSources"] =
                 Value::Array(rows.collect::<rusqlite::Result<_>>().map_err(error)?);
         }
         Ok(data)
+    }
+
+    pub fn work_links(&self, id: &str, offset: u32) -> Result<Value> {
+        let mut query = self.db.prepare_cached("WITH links AS (
+            SELECT r.rowid AS seq, r.id, json_extract(r.payload,'$.title') AS title,
+              EXISTS (SELECT 1 FROM json_each(current.payload,'$.dependencies') WHERE value=r.id) AS previous,
+              EXISTS (SELECT 1 FROM json_each(r.payload,'$.dependencies') WHERE value=current.id) AS following
+            FROM records current JOIN records r ON r.kind=current.kind WHERE current.id=?1
+        ) SELECT id,coalesce(title,id),previous,following,count(*) OVER() FROM links
+          WHERE previous OR following ORDER BY seq LIMIT 20 OFFSET ?2").map_err(error)?;
+        let mut total = 0;
+        let rows = query
+            .query_map(params![id, offset], |row| {
+                total = row.get::<_, i64>(4)?;
+                Ok(
+                    json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,
+                "previous":row.get::<_,bool>(2)?,"following":row.get::<_,bool>(3)?}),
+                )
+            })
+            .map_err(error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(error)?;
+        Ok(json!({"total":total,"records":rows}))
     }
 
     pub fn workspace_record(&self, id: &str) -> Result<Value> {
@@ -400,7 +490,7 @@ impl Store {
         let mut stmt = self.db.prepare("SELECT id,kind,coalesce(json_extract(payload,'$.title'),'未命名'),
             coalesce(json_extract(payload,'$.project'),''),coalesce(json_extract(payload,'$.version'),'')
             FROM records WHERE kind IN ('task','requirement','invoice')
-            AND (instr(lower(coalesce(json_extract(payload,'$.title'),'')),lower(?1))>0
+            AND (id IN (SELECT entity FROM business_numbers WHERE instr(lower(code),lower(?1))>0) OR instr(lower(coalesce(json_extract(payload,'$.title'),'')),lower(?1))>0
             OR instr(lower(coalesce(json_extract(payload,'$.number'),'')),lower(?1))>0)
             ORDER BY rowid DESC LIMIT 30").map_err(error)?;
         let rows = stmt.query_map([query], |row| Ok(json!({"id":row.get::<_,String>(0)?,"kind":row.get::<_,String>(1)?,
@@ -428,14 +518,14 @@ impl Store {
             coalesce(json_extract(payload,'$.title'),'未命名'),coalesce(json_extract(payload,'$.end'),''),
             coalesce(json_extract(payload,'$.priority'),''),
             coalesce((SELECT json_extract(s.payload,'$.title') FROM records s WHERE s.kind='status' AND s.id=json_extract(t.payload,'$.status')),'未分类')
-            FROM records t WHERE kind='task' AND coalesce(json_extract(payload,'$.status'),'') NOT IN ('done','closed')
+            ,json_extract(t.payload,'$.code') FROM records t WHERE kind='task' AND coalesce(json_extract(payload,'$.status'),'') NOT IN ('done','closed')
             ORDER BY rowid LIMIT 5";
         let mut preview = self.db.prepare(project_names_sql).map_err(error)?;
         let recent_tasks: Vec<Value> = preview.query_map([], |row| {
             let priority: String = row.get(3)?;
             let priority = match priority.as_str() { "urgent" => "紧急", "high" => "高", "low" => "低", _ => "中" };
             Ok(json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,
-                "endDate":row.get::<_,String>(2)?,"priority":priority,"status":row.get::<_,String>(4)?}))
+                "code":row.get::<_,String>(5)?,"endDate":row.get::<_,String>(2)?,"priority":priority,"status":row.get::<_,String>(4)?}))
         }).map_err(error)?.collect::<rusqlite::Result<_>>().map_err(error)?;
         let mut preview = self.db.prepare("SELECT id,coalesce(json_extract(payload,'$.title'),'未命名'),
             coalesce(json_extract(payload,'$.origin'),'未填写'),coalesce(json_extract(payload,'$.priority'),'')
@@ -457,7 +547,7 @@ impl Store {
             .map_err(error)?
             .collect::<rusqlite::Result<_>>()
             .map_err(error)?;
-        let mut iterations = HashMap::<(String, String), bool>::new();
+        let mut iterations = HashMap::<(String, String), &str>::new();
         for plan in preferences["projectIterationPlans"]
             .as_array()
             .into_iter()
@@ -469,7 +559,10 @@ impl Store {
             {
                 iterations.insert(
                     (text(plan, "project").into(), version.into()),
-                    text(plan, "stage") == "release",
+                    match text(plan, "stage") {
+                        stage @ ("develop" | "review" | "release") => stage,
+                        _ => "plan",
+                    },
                 );
             }
         }
@@ -479,7 +572,7 @@ impl Store {
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             .map_err(error)?;
         for row in rows {
-            iterations.entry(row.map_err(error)?).or_insert(false);
+            iterations.entry(row.map_err(error)?).or_insert("plan");
         }
         let date: String = self
             .db
@@ -534,12 +627,17 @@ impl Store {
                 people.insert(name.to_owned());
             }
         }
+        let mut stages = HashMap::new();
+        for &stage in iterations.values() {
+            *stages.entry(stage).or_insert(0_usize) += 1;
+        }
         Ok(json!({
+            "iterationStages": stages,
             "taskTotal": task_total, "taskOpen": task_open, "pendingPool": pending_pool,
             "monthly":monthly, "people":people.len(),
             "recentTasks": recent_tasks, "recentPool": recent_pool,
             "recognizedInvoices": recognized, "failedInvoices": failed, "outInvoiceCents": conformed_cents,
-            "iterations": iterations.len(), "releasedIterations": iterations.values().filter(|v| **v).count()
+            "iterations": iterations.len(), "releasedIterations": stages.get("release").copied().unwrap_or(0)
         }))
     }
 
@@ -551,94 +649,80 @@ impl Store {
         assigned_requirements_only: bool,
         slim_descriptions: bool,
         date_range: Option<(&str, &str)>,
+        offset: u32,
+        scope: &str,
     ) -> Result<Value> {
-        let mut sql_args: Vec<String> = Vec::new();
-        let (sql, files_sql) = match kinds {
-            None => (
-                "SELECT id,kind,payload,source FROM records ORDER BY rowid",
-                "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f ORDER BY f.owner,f.original DESC,f.rowid",
-            ),
-            Some([]) => ("SELECT id,kind,payload,source FROM records WHERE 0", ""),
-            Some(kinds) if assigned_requirements_only && date_range.is_some() => {
-                let (start, end) = date_range.unwrap();
-                sql_args.push(serde_json::to_string(kinds).map_err(error)?);
-                sql_args.push(start.to_owned());
-                sql_args.push(end.to_owned());
-                (
-                    "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
-                     AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')<>'')
-                     AND (kind NOT IN ('task','requirement')
-                          OR (coalesce(json_extract(payload,'$.start'),'')='' AND coalesce(json_extract(payload,'$.end'),'')='')
-                          OR (coalesce(nullif(json_extract(payload,'$.start'),''), json_extract(payload,'$.end'))<=?3
-                              AND coalesce(nullif(json_extract(payload,'$.end'),''), json_extract(payload,'$.start'))>=?2))
-                     ORDER BY rowid",
-                    "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner
-                     WHERE r.kind IN (SELECT value FROM json_each(?1))
-                     AND (r.kind<>'requirement' OR coalesce(json_extract(r.payload,'$.version'),'')<>'')
-                     AND (r.kind NOT IN ('task','requirement')
-                          OR (coalesce(json_extract(r.payload,'$.start'),'')='' AND coalesce(json_extract(r.payload,'$.end'),'')='')
-                          OR (coalesce(nullif(json_extract(r.payload,'$.start'),''), json_extract(r.payload,'$.end'))<=?3
-                              AND coalesce(nullif(json_extract(r.payload,'$.end'),''), json_extract(r.payload,'$.start'))>=?2))
-                     ORDER BY f.owner,f.original DESC,f.rowid",
-                )
-            }
-            Some(kinds) if unassigned_requirements_only => {
-                sql_args.push(serde_json::to_string(kinds).map_err(error)?);
-                (
-                    "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
-                     AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')='') ORDER BY rowid",
-                    "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) AND (r.kind<>'requirement' OR coalesce(json_extract(r.payload,'$.version'),'')='') ORDER BY f.owner,f.original DESC,f.rowid",
-                )
-            }
-            Some(kinds) if assigned_requirements_only => {
-                sql_args.push(serde_json::to_string(kinds).map_err(error)?);
-                (
-                    "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
-                     AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')<>'') ORDER BY rowid",
-                    "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) AND (r.kind<>'requirement' OR coalesce(json_extract(r.payload,'$.version'),'')<>'') ORDER BY f.owner,f.original DESC,f.rowid",
-                )
-            }
-            Some(kinds) if linked_tasks_only => {
-                sql_args.push(serde_json::to_string(kinds).map_err(error)?);
-                (
-                    "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1))
-                     AND (kind<>'task' OR source IS NOT NULL) ORDER BY rowid",
-                    "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) AND (r.kind<>'task' OR r.source IS NOT NULL) ORDER BY f.owner,f.original DESC,f.rowid",
-                )
-            }
-            Some(kinds) => {
-                sql_args.push(serde_json::to_string(kinds).map_err(error)?);
-                (
-                    "SELECT id,kind,payload,source FROM records WHERE kind IN (SELECT value FROM json_each(?1)) ORDER BY rowid",
-                    "SELECT f.owner,f.id,f.name,f.original,length(f.data) FROM files f JOIN records r ON r.id=f.owner WHERE r.kind IN (SELECT value FROM json_each(?1)) ORDER BY f.owner,f.original DESC,f.rowid",
-                )
-            }
-        };
-        // Batch scoped attachment metadata only; do not materialize BLOBs.
-        let mut metadata = HashMap::<String, Vec<FileInfo>>::new();
-        if !files_sql.is_empty() {
-            let mut statement = self.db.prepare_cached(files_sql).map_err(error)?;
-            let files = statement
-                .query_map(rusqlite::params_from_iter(sql_args.iter()), |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        FileInfo {
-                            id: r.get(1)?,
-                            name: r.get(2)?,
-                            original: r.get(3)?,
-                            size: r.get(4)?,
-                        },
-                    ))
-                })
-                .map_err(error)?;
-            for row in files {
-                let (owner, info) = row.map_err(error)?;
-                metadata.entry(owner).or_default().push(info);
-            }
+        let mut args = Vec::new();
+        let mut predicate = String::from("1");
+        if let Some([kind]) = kinds {
+            predicate = "kind=?1".into();
+            args.push((*kind).to_owned());
+        } else if let Some(kinds) = kinds {
+            predicate = "kind IN (SELECT value FROM json_each(?1))".into();
+            args.push(json!(kinds).to_string());
         }
-        let mut query = self.db.prepare_cached(sql).map_err(error)?;
+        if linked_tasks_only {
+            predicate.push_str(" AND (kind<>'task' OR source IS NOT NULL)");
+        }
+        if unassigned_requirements_only {
+            predicate.push_str(
+                " AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')='')",
+            );
+        }
+        if assigned_requirements_only {
+            predicate.push_str(
+                " AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')<>'')",
+            );
+        }
+        if let Some((start, end)) = date_range {
+            args.extend([start.to_owned(), end.to_owned()]);
+            predicate.push_str(" AND (kind NOT IN ('task','requirement')
+                OR (coalesce(json_extract(payload,'$.start'),'')='' AND coalesce(json_extract(payload,'$.end'),'')='')
+                OR (coalesce(nullif(json_extract(payload,'$.start'),''), json_extract(payload,'$.end'))<=?3
+                AND coalesce(nullif(json_extract(payload,'$.end'),''), json_extract(payload,'$.start'))>=?2))");
+        }
+        if let Some(status) = scope.strip_prefix("task-column:") {
+            args.push(status.to_owned());
+            predicate.push_str(" AND coalesce(json_extract(payload,'$.status'),'')=?2");
+        }
+        let direction = if scope == "invoices" { "DESC" } else { "ASC" };
+        let limit = if kinds.is_some() {
+            "LIMIT 20 OFFSET ?"
+        } else {
+            ""
+        };
+        let total: i64 = if offset == 0 && !scope.starts_with("task-column:") {
+            self.db
+                .query_row(
+                    &format!("SELECT count(*) FROM records WHERE {predicate}"),
+                    rusqlite::params_from_iter(args.iter()),
+                    |r| r.get(0),
+                )
+                .map_err(error)?
+        } else {
+            0
+        };
+        let mut status_counts = None;
+        if offset == 0 && (scope == "tasks" || scope.starts_with("req-pool")) {
+            let sql = format!("SELECT CASE WHEN kind='requirement' AND coalesce(json_extract(payload,'$.version'),'')='' THEN '__pool'
+                ELSE coalesce(json_extract(payload,'$.status'),'') END AS label_id,count(*) FROM records WHERE {predicate} GROUP BY label_id");
+            let mut stmt = self.db.prepare_cached(&sql).map_err(error)?;
+            let counts = stmt
+                .query_map(rusqlite::params_from_iter(args.iter()), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .map_err(error)?
+                .collect::<rusqlite::Result<HashMap<_, _>>>()
+                .map_err(error)?;
+            status_counts = Some(counts);
+        }
+        if kinds.is_some() {
+            args.push(offset.to_string());
+        }
+        let sql = format!("SELECT id,kind,payload,source FROM records WHERE {predicate} ORDER BY rowid {direction} {limit}");
+        let mut query = self.db.prepare_cached(&sql).map_err(error)?;
         let rows = query
-            .query_map(rusqlite::params_from_iter(sql_args.iter()), |row| {
+            .query_map(rusqlite::params_from_iter(args.iter()), |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
@@ -646,10 +730,37 @@ impl Store {
                     row.get::<_, Option<String>>(3)?,
                 ))
             })
+            .map_err(error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(error)?;
+        let ids: Vec<_> = rows.iter().map(|r| &r.0).collect();
+        let mut metadata = HashMap::<String, Vec<FileInfo>>::new();
+        let mut statement = self
+            .db
+            .prepare_cached(
+                "SELECT owner,id,name,original,length(data) FROM files
+            WHERE owner IN (SELECT value FROM json_each(?1)) ORDER BY owner,original DESC,rowid",
+            )
+            .map_err(error)?;
+        let attached = statement
+            .query_map([json!(ids).to_string()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    FileInfo {
+                        id: r.get(1)?,
+                        name: r.get(2)?,
+                        original: r.get(3)?,
+                        size: r.get(4)?,
+                    },
+                ))
+            })
+            .map_err(error)?;
+        for row in attached {
+            let (owner, info) = row.map_err(error)?;
+            metadata.entry(owner).or_default().push(info);
+        }
         let mut records = Vec::new();
-        for row in rows {
-            let (id, kind, payload, source) = row.map_err(error)?;
+        for (id, kind, payload, source) in rows {
             let attached = metadata.remove(&id).unwrap_or_default();
             let mut fields = parse(payload)?;
             if slim_descriptions {
@@ -677,12 +788,15 @@ impl Store {
                 ),
             ])));
         }
+        if offset > 0 || scope.starts_with("task-column:") {
+            return Ok(json!({"records":records}));
+        }
         let mut query = self
             .db
-            .prepare("SELECT key,value FROM preferences")
+            .prepare("SELECT key,value FROM preferences WHERE key<>'projectIterationPlans' OR ?1")
             .map_err(error)?;
         let rows = query
-            .query_map([], |row| {
+            .query_map([matches!(scope, "home" | "test")], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(error)?;
@@ -691,13 +805,42 @@ impl Store {
             let (key, value) = row.map_err(error)?;
             preferences.insert(key, parse(value)?);
         }
-        Ok(Value::Object(serde_json::Map::from_iter([
-            ("records".to_owned(), Value::Array(records)),
-            ("preferences".to_owned(), Value::Object(preferences)),
-        ])))
+        if matches!(scope, "tools" | "test") {
+            let extra: String = self
+                .db
+                .query_row(
+                    "SELECT json_group_object(entity,code) FROM business_numbers WHERE prefix='GJ'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(error)?;
+            preferences.insert("businessNumbers".into(), parse(extra)?);
+        }
+        let mut result = json!({"total":total, "records":records, "preferences":preferences});
+        if matches!(
+            scope,
+            "requirements" | "documents" | "req-pool" | "req-pool-assigned" | "req-pool-all"
+        ) {
+            let count: i64 = self.db.query_row("SELECT coalesce((SELECT json_array_length(value) FROM preferences WHERE key='projectIterationPlans'),0)",[],|r| r.get(0)).map_err(error)?;
+            result["hasPlans"] = json!(count > 0);
+        }
+        if let Some(counts) = status_counts {
+            result["statusCounts"] = json!(counts);
+        }
+        if scope == "requirements" {
+            result["loadIterationCodes"] = json!(true);
+        }
+        Ok(result)
     }
 
-    pub fn save(&mut self, mut save: Save) -> Result<String> {
+    pub fn save(&mut self, save: Save) -> Result<String> {
+        let tx = self.db.transaction().map_err(error)?;
+        let id = Self::save_in(&tx, save)?;
+        tx.commit().map_err(error)?;
+        Ok(id)
+    }
+
+    pub(crate) fn save_in(tx: &Transaction<'_>, mut save: Save) -> Result<String> {
         if save.added_files.len() > FILES_LIMIT {
             return Err("一次最多添加 50 个附件".into());
         }
@@ -709,10 +852,9 @@ impl Store {
             .unwrap_or(false);
         let new = save.id.is_none();
         let id = save.id.take().unwrap_or_else(|| Uuid::new_v4().to_string());
-        let tx = self.db.transaction().map_err(error)?;
         let mut previous = Value::Null;
         if !new {
-            let (old_kind, fields, _) = contents(&tx, &id)?;
+            let (old_kind, fields, _) = contents(tx, &id)?;
             previous = fields;
             if old_kind != save.kind {
                 return Err("记录类型不匹配".into());
@@ -722,16 +864,7 @@ impl Store {
                     save.fields["description"] = prev_desc.clone();
                 }
             }
-            if matches!(save.kind.as_str(), "project" | "status" | "category") {
-                save.fields["code"] = previous["code"].clone();
-            }
-        } else if matches!(save.kind.as_str(), "project" | "status" | "category") {
-            let prefix = match save.kind.as_str() {
-                "project" => "PJ",
-                "status" => "ST",
-                _ => "CT",
-            };
-            save.fields["code"] = json!(format!("{prefix}-{}", id[..8].to_uppercase()));
+            save.fields["code"] = previous["code"].clone();
         } else if save.kind == "invoice" {
             return Err("请先导入发票原件".into());
         }
@@ -741,15 +874,14 @@ impl Store {
                     continue;
                 }
                 let value = text(&save.fields, key);
-                if !value.is_empty() && value != text(&previous, key) && disabled(&tx, key, value)?
-                {
+                if !value.is_empty() && value != text(&previous, key) && disabled(tx, key, value)? {
                     return Err("所选基础资料已停用，请重新选择".into());
                 }
             }
         }
-        validate(&tx, &id, &save.kind, &save.fields)?;
+        validate(tx, &id, &save.kind, &save.fields)?;
         if new {
-            insert_record(&tx, &id, &save.kind, &save.fields, None)?;
+            insert_record(tx, &id, &save.kind, &save.fields, None)?;
         } else {
             tx.execute(
                 "UPDATE records SET payload=?2 WHERE id=?1",
@@ -759,8 +891,8 @@ impl Store {
         }
         if matches!(save.kind.as_str(), "task" | "requirement") {
             if let Some(successors) = successors {
-                update_successors(&tx, &id, &save.kind, successors)?;
-                validate_dependencies(&tx, &id, &save.kind, &save.fields)?;
+                update_successors(tx, &id, &save.kind, successors)?;
+                validate_dependencies(tx, &id, &save.kind, &save.fields)?;
             }
         }
         for file in save.removed_files {
@@ -771,9 +903,8 @@ impl Store {
             .map_err(error)?;
         }
         for path in save.added_files {
-            insert_file(&tx, &id, read_file(&path, false)?, false)?;
+            insert_file(tx, &id, read_file(&path, false)?, false)?;
         }
-        tx.commit().map_err(error)?;
         Ok(id)
     }
 
@@ -948,7 +1079,13 @@ impl Store {
 
     pub fn convert(&mut self, source: &str) -> Result<String> {
         let tx = self.db.transaction().map_err(error)?;
-        let (kind, previous, _) = contents(&tx, source)?;
+        let id = Self::convert_in(&tx, source)?;
+        tx.commit().map_err(error)?;
+        Ok(id)
+    }
+
+    pub(crate) fn convert_in(tx: &Transaction<'_>, source: &str) -> Result<String> {
+        let (kind, previous, _) = contents(tx, source)?;
         if kind != "requirement" || text(&previous, "version").is_empty() {
             return Err("请先为需求分配迭代".into());
         }
@@ -963,9 +1100,9 @@ impl Store {
         if let Some(id) = existing {
             return Ok(id);
         }
-        let mut data = json!({"status": if disabled(&tx,"status","todo")? { "" } else { "todo" }});
+        let mut data = json!({"status": if disabled(tx,"status","todo")? { "" } else { "todo" }});
         for key in ["category", "project"] {
-            if disabled(&tx, key, text(&previous, key))? {
+            if disabled(tx, key, text(&previous, key))? {
                 return Err("需求引用了已停用的项目或分类，请先启用或更改后再转为任务".into());
             }
         }
@@ -981,9 +1118,8 @@ impl Store {
             data[key] = previous[key].clone();
         }
         let id = Uuid::new_v4().to_string();
-        insert_record(&tx, &id, "task", &data, Some(source))?;
-        copy_files(&tx, source, &id)?;
-        tx.commit().map_err(error)?;
+        insert_record(tx, &id, "task", &data, Some(source))?;
+        copy_files(tx, source, &id)?;
         Ok(id)
     }
 

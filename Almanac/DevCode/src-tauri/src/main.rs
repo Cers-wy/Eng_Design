@@ -1,14 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai_access;
 mod app_icon;
 #[cfg(target_os = "windows")]
 mod app_icon_windows;
 mod data_location;
+#[cfg(target_os = "macos")]
+mod document_editor;
 mod documents;
 mod git_sync;
 mod library;
 #[cfg(not(target_os = "windows"))]
 mod menu;
+mod numbers;
+mod mcp;
+mod package;
 mod prototype_capture;
 mod prototypes;
 mod store;
@@ -46,9 +52,9 @@ async fn access<T: Send + 'static>(
 }
 
 #[tauri::command]
-async fn snapshot(app: tauri::AppHandle, scope: String) -> Result<Value> {
+async fn snapshot(app: tauri::AppHandle, scope: String, offset: Option<u32>) -> Result<Value> {
     access(app, move |store| {
-        let mut snapshot = store.snapshot_scope(&scope)?;
+        let mut snapshot = store.snapshot_page(&scope, offset.unwrap_or_default())?;
         let current_user = ["USER", "USERNAME", "LOGNAME"]
             .iter()
             .filter_map(|key| std::env::var(key).ok())
@@ -63,6 +69,11 @@ async fn snapshot(app: tauri::AppHandle, scope: String) -> Result<Value> {
 #[tauri::command]
 async fn get_record(app: tauri::AppHandle, id: String) -> Result<Value> {
     access(app, move |store| store.workspace_record(&id)).await
+}
+
+#[tauri::command]
+async fn work_links(app: tauri::AppHandle, id: String, offset: u32) -> Result<Value> {
+    access(app, move |store| store.work_links(&id, offset)).await
 }
 
 #[tauri::command]
@@ -401,6 +412,10 @@ fn development_build() -> bool {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--mcp")){
+        if let Err(e)=mcp::run(){eprintln!("{e}");std::process::exit(1);}
+        return;
+    }
     let app = tauri::Builder::default();
     #[cfg(not(target_os = "windows"))]
     let app = app.menu(menu::chinese);
@@ -475,11 +490,15 @@ fn main() {
         Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+        #[cfg(target_os = "macos")]
+        document_editor::editor_message,
+        ai_access::ai_connection,
         library::data_folder,
         library::move_library,
         development_build,
         snapshot,
         get_record,
+        work_links,
         search_workspace_records,
         documents::list_documents,
         documents::read_document,

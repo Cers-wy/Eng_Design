@@ -1,24 +1,27 @@
+import './styles/settings.css';
+import { connectAI } from './ai-access.js';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openModal, dialogButton } from './core/ui.js';
 import { listen } from '@tauri-apps/api/event';
 import { appIconUrl, development } from './branding.js';
 import { call } from './core/api.js';
 import { appearanceIcon } from './appearance-icon.js';
-import { button, esc, field, head, icon, problemText, say } from './core/ui.js';
+import { button, esc, field, icon, problemText, say } from './core/ui.js';
 
 export const modes = [['system', '跟随系统', 'system'], ['light', '浅色', 'sun'], ['dark', '深色', 'moon']];
 export const getMode = preferences => modes.some(([id]) => id === preferences.mode) ? preferences.mode : 'dark';
 
 const groups = [
-  ['all', '全部设置', 'settings'],
-  ['appearance', '主题设置', 'sun', '选择默认的明暗外观'],
-  ['data', '数据管理', 'database', '本地数据库、同步与恢复'],
-  ['about', '关于 EngDesign', 'about', '版本、构建日期和作者信息'],
+  ['all', '常规', 'settings', '应用', '管理常用设置和客户端连接', '默认 启动 版本 资料库'],
+  ['appearance', '外观', 'sun', '应用', '选择应用的默认外观和图标', '主题 深色 浅色 图标 系统 明暗'],
+  ['data', '数据管理', 'database', '数据与隐私', '管理本地资料库和私有 Git 仓库', '保存位置 迁移 资料库 数据库 git 同步 备份 恢复 令牌 token'],
+  ['ai', 'AI 接入', 'link', '集成', '管理客户端的访问范围和操作权限', 'codex antigravity mcp 智能 授权 连接 记录 读写'],
+  ['about', '关于', 'about', '信息', '查看 EngDesign 的版本和构建信息', 'EngDesign 作者 版本 版权 更新'],
 ];
 const version = __ALMANAC_VERSION__;
 const buildTime = __ALMANAC_BUILD_TIME__;
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long', timeZone: 'Asia/Shanghai' }).format(new Date(buildTime));
-const line = (label, description, value) => `<div class="setting-line"><div><b>${label}</b>${description ? '<p>'+description+'</p>' : ''}</div><div>${value}</div></div>`;
+
 
 function aboutDetails() {
   return `<section class="eng-about">
@@ -51,6 +54,7 @@ await listen('library-error', ({payload}) => say('数据库已保存，文件同
 
 export function settingsWorkspace(store, redraw, onRestore = () => {}) {
   let group = 'all';
+  let aiClient = 'codex';
   const appIcon = appearanceIcon();
   if (!development) void appIcon.load();
   let gitOperation = { busy: false, message: '', error: false };
@@ -60,10 +64,12 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
 
   function themeSwitch() {
     const mode = getMode(store.preferences);
-    return `<div class="theme-switch" role="group" aria-label="外观模式" data-mode="${mode}">
-      ${modes.map(([id, label, glyph]) => button('settings-mode:' + id, label, glyph, {
-        text: true, plain: true, pressed: mode === id,
-      })).join('')}
+    const preview = tone => `<span class="pref-window ${tone}"><i></i><i></i><i></i></span>`;
+    return `<div class="theme-switch pref-modes" role="group" aria-label="默认外观" data-mode="${mode}">
+      ${modes.map(([id, label, glyph]) => `<button type="button" data-action="settings-mode:${id}" aria-pressed="${id === mode}">
+        ${group === 'appearance' ? `<span class="pref-sample" aria-hidden="true">${id === 'system' ? preview('light') + preview('dark') : preview(id)}</span>` : ''}
+        <span>${icon(glyph)}${label}</span>
+      </button>`).join('')}
     </div>`;
   }
 
@@ -77,38 +83,48 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
     }
   }
 
+  const versionLabel = `${esc(version)}${development ? ' 开发版' : ''}`;
+  const section = (title, body) => `<section class="pref-panel"><h2>${title}</h2>${body}</section>`;
+  const row = (title, note, value, target = '', extra = '') => {
+    const tag = target ? 'button' : 'div';
+    const action = target ? `type="button" data-action="settings-group:${target}" ${extra}` : '';
+    return `<${tag} class="pref-row" ${action}>
+      <span class="pref-copy"><strong>${title}</strong>${note ? `<span>${note}</span>` : ''}</span>
+      <span class="pref-value">${value}${target ? icon('right') : ''}</span>
+    </${tag}>`;
+  };
+  const location = () => row('资料库位置', '数据库、文档和附件的保存目录',
+    `<span data-library-path>正在读取…</span>${button('settings-open-data', '打开数据库文件夹', 'folder-open', { plain: true })}`);
+  const theme = () => row('默认外观', '启动时使用的外观模式', themeSwitch());
+
   function renderGroup() {
     const prefs = store.preferences;
-    if (group === 'appearance') return line('外观模式', '设为默认外观。右上角的切换仅在本次使用时生效。', themeSwitch()) + (development
-      ? line('应用图标', '开发版固定使用橙红色图标。', `<img src="${esc(appIconUrl)}" width="40" height="40" alt="开发版">`)
-      : appIcon.render());
-    if (group === 'about') return aboutDetails();
-    if (group === 'data') return `<div class="storage-location">
-      <b>保存位置</b>
-      <span data-library-path>正在读取…</span>
-      <div class="storage-actions">
-        ${button('settings-open-data', '打开数据库文件夹', 'folder-open', { quiet: true })}
-        ${button('settings-move-library', '更改保存位置', 'edit', { quiet: true })}
-      </div>
-    </div>` + renderGit(prefs);
-
-  }
-
-  function renderIndex() {
-    return `<nav class="settings-index" aria-label="设置分类">
-      ${groups.slice(1).map(([id, label, glyph, description]) => `
-        <button type="button" class="settings-card" data-section="${id}" data-action="settings-group:${id}">
-          <span class="settings-card-icon">${icon(glyph)}</span>
-          <span class="settings-card-content"><strong>${label}</strong><span>${description}</span></span>
-          <span class="settings-card-arrow">${icon('right')}</span>
-        </button>`).join('')}
-    </nav>`;
+    if (group === 'appearance') return section('主题', themeSwitch() +
+      '<p class="pref-help">上方选择会保存为默认外观。应用右上角的临时切换仅在本次使用时生效。</p>') +
+      section('应用图标', development
+        ? row('开发版图标', '开发版固定使用橙红色拼图图标', `<img src="${esc(appIconUrl)}" width="32" height="32" alt="开发版">`)
+        : appIcon.render());
+    if (group === 'ai') return '<div class="ai-access" data-ai-access>正在读取授权…</div>';
+    if (group === 'about') return section('版本信息',
+      row('EngDesign', versionLabel, `<img src="${esc(appIconUrl)}" alt="" width="48" height="48">`) +
+      row(development ? '构建日期' : '发布日期', '', `<time datetime="${esc(buildTime)}">${esc(date)}</time>`) +
+      row('作者', '', 'Cers') + row('版权', '', '© Cers'));
+    if (group === 'data') return section('本地存储', location() +
+      row('迁移资料库', '迁移到空文件夹后，原目录会保留备份',
+        `<button type="button" class="pref-text-action" data-action="settings-move-library">${icon('edit')}更改保存位置</button>`)) +
+      section('私有 Git 仓库', renderGit(prefs));
+    return section('应用偏好', theme() +
+      row('应用图标', '查看应用在系统中显示的图标', `<img src="${esc(appIconUrl)}" width="32" height="32" alt="">`, 'appearance')) +
+      section('数据管理', location() +
+      row('私有 Git 仓库', '配置仓库、同步或恢复数据', prefs.gitRemote ? '已设置地址' : '未配置', 'data')) +
+      section('AI 接入', ['Codex','Antigravity'].map(name =>
+        row(name, '管理 EngDesign 授权', `<span class="pref-state" data-ai-summary="${name.toLowerCase()}">读取中</span>`, 'ai', `data-pref-client="${name.toLowerCase()}"`)).join('')) +
+      section('应用信息', row('关于 EngDesign', '查看版本和构建信息', versionLabel, 'about'));
   }
 
   function renderGit(prefs) {
     const disabled = gitOperation.busy || !prefs.gitRemote;
-    return `<section class="git-config" aria-labelledby="git-config-title">
-      <h3 id="git-config-title">私有 Git 仓库</h3>
+    return `<section class="git-config" aria-label="私有 Git 仓库">
       <form data-git-config novalidate>
         <div class="git-config-fields">
           ${field('仓库 HTTPS 地址', 'remote', prefs.gitRemote || '', 'url', 'required spellcheck="false" placeholder="https://…" aria-describedby="git-config-status"')}
@@ -126,6 +142,13 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
   }
 
   function connect(root) {
+    if (group === 'ai') return connectAI(root.querySelector('[data-ai-access]'), call, aiClient);
+    for (const node of root.querySelectorAll('[data-ai-summary]')) {
+      call('ai_connection', {client: node.dataset.aiSummary, action:'inspect'}).then(info => {
+        node.dataset.active = String(info.active);
+        node.textContent = info.active ? (info.grant.write ? '允许写入' : '只读') : info.problem || info.grant ? '需检查' : '未授权';
+      }).catch(() => { node.textContent = '读取失败'; });
+    }
     appIcon.connect(root);
     const path = root.querySelector('[data-library-path]');
     if (path) call('data_folder').then(([value, warning]) => {
@@ -262,7 +285,9 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
         savedMask = '********';
         setStatus('');
         await store.loadIfActive('settings');
-        say('已保存仓库配置');
+        const currentStatus = root.querySelector('#git-config-status');
+        if (currentStatus?.isConnected) currentStatus.textContent = '已保存仓库配置';
+        else say('已保存仓库配置');
         if (!form.isConnected) root.querySelector('[data-git-config] button[type="submit"]')?.focus();
       } catch (error) {
         setStatus(problemText(error), true);
@@ -282,16 +307,59 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
       shell = document.createElement('div');
       shell.className = 'slot-page settings-page-shell';
       shell.dataset.settingsWorkspace = '';
-      shell.innerHTML = `<div class="settings-layout"><nav aria-label="偏好设置" class="settings-nav"><h2>偏好设置</h2>
-        ${groups.map(([id, name, glyph]) => `<button type="button" data-action="settings-group:${id}">${icon(glyph)}${name}</button>`).join('')}</nav>
-        <section class="settings-content"></section></div>`;
+      shell.innerHTML = `<aside class="pref-rail">
+        <button type="button" class="pref-back" aria-label="返回应用" data-tooltip="返回应用" data-tooltip-pos="right" data-action="settings-return">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg><span>返回应用</span>
+        </button>
+        <label class="pref-search">${icon('search')}<input type="search" placeholder="搜索" aria-label="搜索设置"></label>
+        <nav aria-label="设置分类" class="pref-tabs">
+        ${groups.map(([id,name,glyph,category],i) => `
+          ${groups[i-1]?.[3] === category ? '' : `<h2>${category}</h2>`}
+          <button type="button" aria-label="${name}" data-tooltip="${name}" data-tooltip-pos="right" data-action="settings-group:${id}">${icon(glyph)}<span>${name}</span></button>`).join('')}</nav>
+        <p role="status" hidden>没有匹配的设置</p></aside>
+        <section class="settings-content" aria-labelledby="pref-title"></section>`;
+      const search = shell.querySelector('input[type=search]');
+      const nav = shell.querySelector('.pref-tabs');
+      const entries = [...nav.querySelectorAll('button')];
+      const filter = () => {
+        const query = search.value.trim().toLowerCase();
+        entries.forEach((item, i) => { item.hidden = !groups[i].slice(1).join(' ').toLowerCase().includes(query); });
+        nav.querySelectorAll('h2').forEach(title => {
+          title.hidden = !entries.some((el,i) => !el.hidden && groups[i][3] === title.textContent);
+        });
+        shell.querySelector('[role=status]').hidden = entries.some(el => !el.hidden);
+      };
+      search.oninput = filter;
+      search.onkeydown = event => {
+        if (event.isComposing) return;
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          const first = entries.find(el => !el.hidden);
+          if (first) first.click();
+        } else if (event.key === 'Escape') {
+          event.stopPropagation(); search.value = ''; filter();
+          if (shell.closest('.sidebar-collapsed')) search.blur();
+        }
+      };
+      nav.addEventListener('click', event => {
+        const button = event.target.closest('button');
+        if (!button) return;
+        const term = search.value.trim().toLowerCase();
+        delete button.dataset.prefClient;
+        if (button.dataset.action === 'settings-group:ai' && term) {
+          const client = ['antigravity', 'codex'].find(name => name.startsWith(term));
+          if (client) button.dataset.prefClient = client;
+        }
+        search.value = '';
+        filter();
+      });
       canvas.replaceChildren(shell);
     }
     const content = shell.querySelector('.settings-content');
     const remote = store.preferences.gitRemote || '';
     if (content.dataset.settingsGroup !== group || (group === 'data' && mountedRemote !== remote)) {
-      const label = groups.find(([id]) => id === group)[1];
-      for (const item of shell.querySelectorAll('.settings-nav button')) {
+
+      for (const item of shell.querySelectorAll('.pref-tabs button')) {
         const active = item.dataset.action === 'settings-group:' + group;
         item.classList.toggle('active', active);
         if (active) item.setAttribute('aria-current', 'page');
@@ -299,10 +367,13 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
       }
       hideToken();
       content.dataset.settingsGroup = group;
-      content.innerHTML = head(label) + (group === 'all' ? renderIndex() : `<div class="panel">${renderGroup()}</div>`);
+      const [,title,,,description] = groups.find(([id]) => id === group);
+      content.innerHTML = `<div class="pref-sheet"><header class="pref-title"><h1 id="pref-title">${title}</h1><p>${description}</p></header>${renderGroup()}</div>`;
+      content.scrollTop = 0;
+      canvas.scrollTop = 0;
       mountedRemote = remote;
       connect(content);
-    } else if (group === 'appearance') refreshThemeSwitch(content);
+    } else refreshThemeSwitch(content);
   }
 
   return {
@@ -312,16 +383,24 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
       hideToken = refreshGitControls = () => {};
     },
     async action(key, value, origin, { refresh = true } = {}) {
+      if (key === 'settings-return') {
+        const back = document.querySelector('.shell-topbar [data-action="nav-back"]');
+        if (back && !back.disabled) back.click();
+        else document.querySelector('#sidebar [data-nav="home"]')?.click();
+        return;
+      }
       if (key === 'settings-group' && groups.some(([id]) => id === value)) {
-        if (group === value) return;
-        const root = origin?.closest('.settings-card') ? origin.closest('.settings-layout')?.parentElement : null;
+        if (group === value) {
+          if (group === 'ai' && origin?.dataset.prefClient) {
+            origin.closest('[data-settings-workspace]')?.querySelector(`[data-client="${origin.dataset.prefClient}"]`)?.click();
+          }
+          return;
+        }
+        const root = origin?.closest('[data-settings-workspace]');
+        if (value === 'ai') aiClient = origin?.dataset.prefClient || 'codex';
         group = value;
         redraw();
-        const heading = root?.querySelector('.settings-content .page-head h1');
-        if (heading) {
-          heading.tabIndex = -1;
-          heading.focus({ preventScroll: true });
-        }
+        root?.querySelector('.pref-tabs [aria-current]')?.focus({ preventScroll: true });
       }
       else if (key === 'settings-icon-choose') appIcon.choose(origin);
       else if (key === 'settings-icon-default') await appIcon.reset();
@@ -348,6 +427,8 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
         const restore = key === 'settings-cloud-restore';
         const label = restore ? '恢复' : '同步';
         gitOperation = { busy: true, message: `正在${label}数据和附件…`, error: false };
+        const status = origin?.closest('form')?.querySelector('#git-config-status');
+        if (status) status.textContent = '';
         refreshGitControls();
         let applied = false;
         try {
@@ -355,8 +436,8 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
           applied = true;
           if (restore) onRestore();
           if (restore) await store.load(); else await store.loadIfActive('settings');
-          gitOperation.message = '';
-          say(restore ? '已从云端恢复数据和附件' : '已同步数据和附件');
+          gitOperation.message = restore ? '已从云端恢复数据和附件' : '已同步数据和附件';
+          if (!document.querySelector('[data-git-config]')) say(gitOperation.message);
         } catch (error) {
           gitOperation.error = true;
           gitOperation.message = applied ? `数据已${label}，但界面刷新失败：${problemText(error)}` :

@@ -62,8 +62,8 @@ export function destroyIR(editor) {
   clearTimeout(ir.processTimeoutId);
   clearTimeout(ir.hlToolbarTimeoutId);
   editor.destroy();
-  // Vditor unbinds resize but its module-level resizeCb still captures the
-  // last editor. Drop the document, history, parser and our callback closures.
+  // The Vite plugin releases the resize closure. Also clear content and history
+  // for any pending editor callbacks that outlive destroy().
   ir.range = undefined;
   ir.element.replaceChildren();
   undo.clearStack(editor.vditor);

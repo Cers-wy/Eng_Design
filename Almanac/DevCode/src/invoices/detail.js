@@ -19,7 +19,7 @@ export function invoiceDetail(store, record, queue, remove, { origin, returnFocu
   let revision = 0;
   const file = () => attachments.entries[fileIndex];
   const read = item => item.path ? readInput(item.path, false) : readAttachment(item.id);
-  const win = openModal('发票详情', `<div class="invoice-detail">
+  const win = openModal(['发票详情',baseline.code].filter(Boolean).join(' · '), `<div class="invoice-detail">
     <section class="invoice-file" aria-label="发票与附件">
       <div class="section-head"><h3>发票与附件 <small data-file-total></small></h3>
         <div class="actions">${button('previous-file', '上一个文件', 'left', { plain: true })}

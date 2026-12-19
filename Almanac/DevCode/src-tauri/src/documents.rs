@@ -26,6 +26,7 @@ pub fn ensure_tables(db: &Connection) -> Result<()> {
             id TEXT PRIMARY KEY, name TEXT NOT NULL, markdown TEXT NOT NULL,
             prototype TEXT, updated_at INTEGER NOT NULL DEFAULT (unixepoch())
         );
+        CREATE INDEX IF NOT EXISTS documents_updated_idx ON documents(updated_at);
         CREATE TABLE IF NOT EXISTS document_groups (
             document TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
             project TEXT NOT NULL, iteration TEXT
@@ -75,6 +76,7 @@ impl DocumentGroup {
 
 #[derive(Serialize)]
 pub struct Summary {
+    code: String,
     meeting: bool,
     folder: Option<String>,
     id: String,
@@ -335,19 +337,25 @@ pub fn serve_preview(
 }
 
 #[tauri::command]
-pub async fn list_documents(app: tauri::AppHandle) -> Result<Vec<Summary>> {
-    access(app, |store| {
+pub async fn list_documents(
+    app: tauri::AppHandle,
+    offset: Option<u32>,
+) -> Result<serde_json::Value> {
+    access(app, move |store| {
+        let offset = offset.unwrap_or_default();
+        let total: i64 = store.db.query_row("SELECT count(*) FROM documents", [], |r|r.get(0)).map_err(error)?;
         let mut query = store
             .db
             .prepare(
-                "SELECT d.id,d.name,g.project,g.iteration,EXISTS(SELECT 1 FROM meeting_notes WHERE document=d.id),(SELECT folder FROM project_folders WHERE project=g.project) FROM documents d
+                "SELECT d.id,d.name,g.project,g.iteration,EXISTS(SELECT 1 FROM meeting_notes WHERE document=d.id),(SELECT folder FROM project_folders WHERE project=g.project),(SELECT code FROM business_numbers WHERE entity=d.id AND prefix=CASE WHEN EXISTS(SELECT 1 FROM meeting_notes WHERE document=d.id) THEN 'ME' ELSE 'DO' END) FROM documents d
                 LEFT JOIN document_groups g ON g.document=d.id
-                ORDER BY d.updated_at DESC,d.rowid DESC",
+                ORDER BY d.updated_at DESC,d.rowid DESC LIMIT 20 OFFSET ?1",
             )
             .map_err(error)?;
         let rows = query
-            .query_map([], |row| {
+            .query_map([offset], |row| {
                 Ok(Summary {
+                    code:row.get(6)?,
                     id: row.get(0)?,
                     name: row.get(1)?,
                     group: DocumentGroup::read(row, 2)?,
@@ -355,7 +363,8 @@ pub async fn list_documents(app: tauri::AppHandle) -> Result<Vec<Summary>> {
                 })
             })
             .map_err(error)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(error)
+        let records = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(error)?;
+        Ok(serde_json::json!({"records":records,"total":total}))
     })
     .await
 }
@@ -693,6 +702,17 @@ pub async fn save_document(app: tauri::AppHandle, draft: Draft) -> Result<String
 
 fn persist_document(
     db: &mut Connection,
+    draft: Draft,
+    prototype: Option<Arc<Prototype>>,
+) -> Result<String> {
+    let tx = db.transaction().map_err(error)?;
+    let name = persist_in(&tx, draft, prototype)?;
+    tx.commit().map_err(error)?;
+    Ok(name)
+}
+
+pub(crate) fn persist_in(
+    tx: &Connection,
     mut draft: Draft,
     prototype: Option<Arc<Prototype>>,
 ) -> Result<String> {
@@ -701,12 +721,14 @@ fn persist_document(
         if prototype.is_some() {
             return Err("会议纪要不支持关联原型".into());
         }
-        draft.group = Some(DocumentGroup::default());
+        // Meetings can be filed by project, but never inherit a PRD iteration.
+        if let Some(group) = draft.group.as_mut() {
+            group.iteration = None;
+        }
     }
     if draft.markdown.len() > TEXT_LIMIT {
         return Err("文档内容超出大小限制".into());
     }
-    let tx = db.transaction().map_err(error)?;
     let name = match draft.meeting_day.as_deref() {
         Some(day) if draft.meeting && draft.original.is_none() => meeting_name(&tx, day)?,
         _ => document_name(&draft.name)?.to_owned(),
@@ -808,7 +830,6 @@ fn persist_document(
         )
         .map_err(error)?;
     }
-    tx.commit().map_err(error)?;
     Ok(name)
 }
 
@@ -860,6 +881,16 @@ mod tests {
                 [],
             )
             .unwrap();
+        draft["meeting"] = json!(true);
+        draft["group"] = json!({"project":"p"});
+        save(&mut store.db, &draft).unwrap();
+        crate::library::refresh(&store, false).unwrap();
+        let grouped = temp.path().join("文档/会议纪要/合同").join(&name);
+        assert!(!copy.exists());
+        assert_eq!(fs::read_to_string(&grouped).unwrap(), "# 记录");
+        draft["original"]["group"] = draft["group"].clone();
+        draft["meeting"] = json!(false);
+        draft["group"] = json!({"project":"p","iteration":"V1"});
         save(&mut store.db, &draft).unwrap();
         assert!(save(&mut store.db, &draft).is_err());
         crate::library::refresh(&store, false).unwrap();
@@ -882,6 +913,37 @@ mod tests {
         draft["original"] =
             json!({"name":name,"markdown":"# 记录","group":draft["group"],"prototype":"a.html"});
         draft["meeting"] = json!(true);
+        // A drop onto Meetings preserves the project and archived assets.
+        save(&mut store.db, &draft).unwrap();
+        crate::library::refresh(&store, false).unwrap();
+        assert!(grouped.exists() && !prd.exists());
+        assert!(store
+            .db
+            .query_row(
+                "SELECT project='p' AND iteration IS NULL FROM document_groups WHERE document=?1",
+                [id.to_string()],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap());
+        assert_eq!(
+            store
+                .db
+                .query_row(
+                    "SELECT data FROM document_prototype_files WHERE document=?1",
+                    [id.to_string()],
+                    |row| row.get::<_, Vec<u8>>(0)
+                )
+                .unwrap(),
+            vec![1]
+        );
+        draft["original"]["meeting"] = json!(true);
+        draft["original"]["group"] = json!({"project":"p"});
+        draft["meeting"] = json!(false);
+        save(&mut store.db, &draft).unwrap();
+        draft["original"] =
+            json!({"name":name,"markdown":"# 记录","group":draft["group"],"prototype":"a.html"});
+        draft["meeting"] = json!(true);
+        draft["group"] = json!({});
         draft["prototypeToken"] = json!("");
         save(&mut store.db, &draft).unwrap();
         crate::library::refresh(&store, false).unwrap();

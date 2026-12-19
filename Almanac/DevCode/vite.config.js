@@ -64,7 +64,22 @@ function buildScopedLegacyCss() {
   return `${keyframes.join('\n')}\n:where(.almanac-view, #modal.almanac-dialog, .picker, .filter-popover) {\n${nested}\n}`;
 }
 
+const releaseVditorResize = {
+  // Vditor 3.11.2 unbinds the handler but keeps the last editor in its closure.
+  name: 'release-vditor-resize',
+  enforce: 'pre',
+  transform(code, id) {
+    if (!id.replaceAll('\\', '/').endsWith('/vditor/dist/index.js')) return;
+    const unbind = 'window.removeEventListener("resize", resizeCb);';
+    if (code.split(unbind).length !== 2) {
+      this.error('Review Vditor UIUnbindListener after upgrading the dependency');
+    }
+    return code.replace(unbind, unbind + ' resizeCb = undefined;');
+  },
+};
+
 export default defineConfig({
+  optimizeDeps: { rolldownOptions: { plugins: [releaseVditorResize] } },
   define: {
     __ALMANAC_LOCAL_OCR__: JSON.stringify(localOcr),
     __ALMANAC_VERSION__: JSON.stringify(manifest.version),
@@ -75,8 +90,11 @@ export default defineConfig({
     fs: { allow: [fileURLToPath(new URL('..', import.meta.url))] },
     watch: { ignored: ['**/.local/**', '**/src-tauri/target/**'] },
   },
-  build: { target: 'es2022', reportCompressedSize: false },
-  plugins: [{
+  build: {
+    target: 'es2022', reportCompressedSize: false,
+    rolldownOptions: { input: ['index.html', 'editor.html'] },
+  },
+  plugins: [releaseVditorResize, {
     name: 'scoped-legacy-css',
     resolveId(id) {
       if (id === 'virtual:scoped-legacy.css') return '\0virtual:scoped-legacy.css';

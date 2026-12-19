@@ -81,3 +81,15 @@ test('parser is shared during rapid switches, released on idle and reloadable af
   releaseParser();
   t.mock.timers.tick(5000);
 });
+
+test('Vditor unbind releases the module callback in dev and production', async () => {
+  const { default: config } = await import('../vite.config.js');
+  const { readFileSync } = await import('node:fs');
+  const { createRequire } = await import('node:module');
+  const id = createRequire(import.meta.url).resolve('vditor');
+  const plugin = config.plugins.find(p => p.name === 'release-vditor-resize');
+  assert.ok(config.optimizeDeps.rolldownOptions.plugins.includes(plugin));
+  const code = plugin.transform(readFileSync(id, 'utf8'), id);
+  assert.match(code, /function UIUnbindListener\(\)\s*\{\s*window.removeEventListener\("resize", resizeCb\);\s*resizeCb = undefined;/);
+  assert.equal(plugin.transform('unchanged', '/src/index.js'), undefined);
+});

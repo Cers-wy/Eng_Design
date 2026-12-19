@@ -1,20 +1,11 @@
 import { dependencyProblem } from './dependencies.js';
 import { validateControl, problemText } from '../core/ui.js';
-import DOMPurify from 'dompurify';
+import { detailText, sanitizeDetails } from './details.js';
+export { detailText, sanitizeDetails };
 import { call, chooseFiles, readInput } from '../core/api.js';
 import { attachmentEditor, fileType } from '../core/forms.js';
 import { button, confirmDelete, dialogButton, esc, field, openModal, select, today } from '../core/ui.js';
 import { referenceChoices, defaultStatus, nameOf, priorities, stageFor, stages } from './model.js';
-
-export const sanitizeDetails = html => DOMPurify.sanitize(html || '', {
-  ALLOWED_TAGS: ['p', 'div', 'br', 'b', 'i', 'strong', 'em', 'u', 's', 'ul', 'ol', 'li', 'blockquote', 'a', 'img', 'span'],
-  ALLOWED_ATTR: ['href', 'src', 'alt'], ALLOW_DATA_ATTR: false,
-});
-export function detailText(html) {
-  const element = document.createElement('template');
-  element.innerHTML = sanitizeDetails(html);
-  return element.content.textContent.trim().replace(/\s+/g, ' ');
-}
 
 const formatting = [['bold', '加粗', 'bold'], ['italic', '斜体', 'italic'], ['underline', '下划线', 'underline'],
   ['insertUnorderedList', '项目符号', 'bullets'], ['insertOrderedList', '编号', 'numbering'],
@@ -163,10 +154,10 @@ function connectDependencySearch(form, key, options, selectedIds, signal) {
   function search() {
     const query = input.value.trim().toLocaleLowerCase();
     matches = query ? options.filter(item => !selected.has(item.id) &&
-      [item.fields.title, item.id].some(value => String(value || '').toLocaleLowerCase().includes(query))).slice(0, 8) : [];
+      [item.fields.title, item.fields.code, item.id].some(value => String(value || '').toLocaleLowerCase().includes(query))).slice(0, 8) : [];
     results.hidden = !query;
     results.innerHTML = matches.length ? matches.map(item => `<button type="button" data-add-dependency="${esc(item.id)}">
-      <span>${esc(item.fields.title)}</span><small>${esc(item.id.slice(0, 8))}</small>
+      <span>${esc(item.fields.title)}</span><small>${esc(item.fields.code || '—')}</small>
     </button>`).join('') : '<p class="muted" role="status">没有匹配的记录</p>';
   }
   function add(id) {

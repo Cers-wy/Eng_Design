@@ -2,8 +2,7 @@ import { button, esc } from './ui.js';
 
 export const PAGE_SIZE = 20;
 
-export function paginate(items, index = 0) {
-  const total = items.length;
+export function paginate(items, index = 0, total = items.length) {
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const page = Math.max(0, Math.min(index, pageCount - 1));
   return { page, pageCount, total, rows: items.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE) };
