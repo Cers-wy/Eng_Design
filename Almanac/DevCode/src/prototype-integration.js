@@ -34,6 +34,7 @@ const defaultGanttGroup = { task: 'project', req: 'version', iteration:'' };
 const ganttChoices = type => [['', '不分组'], ['status', '按状态'], ['project', '按项目'],
   type === 'task' ? ['category', '按分类'] : ['version', '按迭代']];
 const savedFilters = { 'req-pool': 'reqPoolFilters', tasks: 'taskFilters', requirements: 'iterationPlanFilters', invoices: 'invoiceFilters' };
+const materialsPage = ['materials', '灵感', 'sun'];
 const toolPages = [['prototypes', '原型', 'prototype-layout'], ['documents', '文档', 'document-book'], ['basic', '字典', 'basic-settings'],
   ['tools', '工具', 'tools'], ['settings', '设置', 'settings']];
 import { drawNavigation } from './core/nav-icons.js';
@@ -115,6 +116,8 @@ export function bindAlmanac(ui) {
   let documentsLoading;
   let prototypes;
   let prototypesLoading;
+  let inspiration;
+  let inspirationLoading;
   let pendingIterationDocument;
   const documentLinks={findIteration:(project,version)=>iterations.find(project,version),openIteration:openVersionBoard};
   const iterations = iterationWorkspace(store, {
@@ -166,7 +169,7 @@ export function bindAlmanac(ui) {
   const invoiceActions = viewTools.querySelector('.invoice-toolbar-actions');
   const selectedActions = invoiceActions.querySelectorAll('[data-action="invoice-xlsx"], [data-action="invoice-recognize"], [data-action="invoice-delete"]');
 
-  for (const [key, title, glyph] of toolPages) {
+  for (const [key, title, glyph] of [...toolPages, materialsPage]) {
     icons[glyph] = icon(glyph, 'ico');
     modules[key] = { title, icon: glyph, createLabel: key === 'basic' ? '新增基础资料' : '快速新建',
       views: [{ id: 'overview', label: title, icon: glyph }] };
@@ -198,13 +201,16 @@ export function bindAlmanac(ui) {
   }
   const navItem = ([page, label, glyph]) => `<button type="button" class="nav-item"
       data-nav="${page}" aria-label="${label}" data-tooltip="${label}" data-tooltip-pos="right">
-      ${icons[glyph]}<span class="nav-label">${label}</span></button>`;
-  els.sidebarNav.querySelector('[data-nav="requirements"]')
-    .insertAdjacentHTML('afterend', toolPages.slice(0, 2).map(navItem).join(''));
-  els.sidebarNav.insertAdjacentHTML('beforeend', `<details class="nav-group" open>
-    <summary aria-label="管理"><span class="nav-group-title">管理</span>${icons.chevDown}</summary>
-    <div class="nav-group-items">${toolPages.slice(2, -1).map(navItem).join('')}</div>
-  </details>`);
+      ${icons[glyph] || icon(glyph, 'ico')}<span class="nav-label">${label}</span></button>`;
+  const navGroup = (title, items) => `<details class="nav-group" open>
+    <summary aria-label="${title}"><span class="nav-group-title">${title}</span>${icons.chevDown}</summary>
+    <div class="nav-group-items">${items.map(navItem).join('')}</div>
+  </details>`;
+  const requirementsNav = els.sidebarNav.querySelector('[data-nav="requirements"]');
+  requirementsNav.closest('.nav-group').insertAdjacentHTML('beforebegin',
+    navGroup('素材', [['materials', '灵感', 'sun']]));
+  requirementsNav.insertAdjacentHTML('afterend', toolPages.slice(0, 2).map(navItem).join(''));
+  els.sidebarNav.insertAdjacentHTML('beforeend', navGroup('管理', toolPages.slice(2, -1)));
   els.sidebarNav.insertAdjacentHTML('afterend', `<footer class="sidebar-settings">${navItem(toolPages.at(-1))}</footer>`);
   drawNavigation(els.sidebarNav.parentElement,modules,icons);
   const sidebarToggle = document.querySelector('[data-action="toggle-sidebar"]');
@@ -390,6 +396,7 @@ export function bindAlmanac(ui) {
       positions.set(previousLocation, { main: [canvas.scrollLeft, canvas.scrollTop], inner: scroll && [scroll.scrollLeft, scroll.scrollTop] });
       work.capture(canvas);
     }
+    if (pageChanged && previousPage === 'materials') inspiration?.unmount();
     if (previousLocation === 'tasks:board' && (location !== previousLocation || !ready)) taskBoard.leave();
     previousLocation = location;
     tools.setToolRoute(state.activeNav === 'tools' && state.activeView.startsWith('tool:')
@@ -430,8 +437,22 @@ export function bindAlmanac(ui) {
     canvas.classList.toggle('json-canvas', ready && page === 'tools');
     canvas.removeAttribute('data-work-page');
     if (!ready) {
+      if (page === 'materials') inspiration?.unmount();
       canvas.innerHTML = error ? `<div class="slot-page"><p role="alert">${esc(error)}</p>
         ${action('almanac-retry', '重新读取', 'reset')}</div>` : skeleton();
+      return true;
+    }
+    if (page === 'materials') {
+      if (inspiration) inspiration.mount(canvas, view);
+      else {
+        canvas.innerHTML = skeleton();
+        inspirationLoading ||= import('./inspiration.js').then(({ inspirationWorkspace }) => {
+          inspiration = inspirationWorkspace({ navigate: next => go('materials', next), title: els.locationTitle, tabs: els.viewTabs, locationRight });
+          if (state.activeNav === 'materials') renderAll();
+        }).catch(problem => {
+          if (state.activeNav === 'materials') canvas.innerHTML = `<p role="alert">${esc(problemText(problem))}</p>`;
+        }).finally(() => { inspirationLoading = undefined; });
+      }
       return true;
     }
     if (page === 'prototypes') {
@@ -943,7 +964,7 @@ export function bindAlmanac(ui) {
     syncHeaderSearch(page);
     els.shell.classList.toggle('compact-workspace', narrowWorkspace.matches);
     syncSidebarControls();
-    if (['tools', 'settings', 'documents'].includes(page)) els.btnCreate.hidden = true;
+    if (['tools', 'settings', 'documents', 'materials'].includes(page)) els.btnCreate.hidden = true;
     if (page === 'basic') {
       const label = '新增' + basic.label;
       els.btnCreate.setAttribute('aria-label', label);
@@ -1277,6 +1298,7 @@ export function bindAlmanac(ui) {
       if (prototypes) run(() => prototypes.upload(trigger));
       return true;
     }
+    if (key === 'module-create' && state.activeNav === 'materials') return true;
     if (key === 'module-create' && !pages[state.activeNav] && state.activeNav !== 'invoices') {
       addMenu(trigger);
       return true;
@@ -1394,7 +1416,7 @@ export function bindAlmanac(ui) {
 
   function commands() {
     return [
-      ...toolPages.map(([page, title]) => ({ label: `前往：${title}`, hint: '导航', run: () => go(page) })),
+      ...[materialsPage, ...toolPages].map(([page, title]) => ({ label: `前往：${title}`, hint: '导航', run: () => go(page) })),
       { label: '前往：任务日历', hint: '日历', run: () => go('tasks', 'calendar') },
       { label: '前往：迭代', hint: '版本', run: () => go('requirements') },
       { label: '发票合并打印与导出 PDF', hint: '财务', run: () => navigateTo('invoices',true,undefined,()=>run(() => invoices.action('invoice-print'))) },

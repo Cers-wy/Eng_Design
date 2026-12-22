@@ -152,6 +152,7 @@ export function createIsolatedEditor(container, options) {
     focus() { layout(); send('focus'); },
     getCursor: () => cursor,
     insertValue: value => send('insert', value),
+    linkImage: (local, remote) => send('link-image', local, remote),
     jump: anchor => send('jump', anchor),
     refreshTheme: () => send('theme', light()),
     setMode: (live, reading) => send('mode', live, reading),

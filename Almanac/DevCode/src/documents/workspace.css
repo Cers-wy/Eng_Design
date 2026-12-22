@@ -885,10 +885,6 @@
   font-size: var(--font-size-small);
   font-weight: 500;
 }
-.document-group[data-depth="1"] > summary {
-  font-weight: 400;
-  color: var(--text-muted);
-}
 .document-group summary::-webkit-details-marker { display: none; }
 .document-group summary:hover { background: var(--row-hover); color: var(--text-bright); }
 .document-group summary:focus-visible { outline: none; background: var(--bg-active); color: var(--text-bright); }
@@ -909,13 +905,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.document-group-count {
-  margin-inline-start: auto;
-  padding-inline-start: 6px;
-  color: var(--text-muted);
-  font-size: var(--font-size-caption);
-  flex: none;
 }
 .document-group-items {
   position: relative;
@@ -962,12 +951,22 @@
 .document-context-menu button:focus-visible { outline: 1px solid var(--accent-indigo-bright); outline-offset: -1px; }
 .document-context-menu button[data-document-command="delete"] { color: var(--accent-rose); }
 .document-context-menu button:disabled { opacity: .45; cursor: default; }
-.document-list > .document-group + .document-group { margin-top: 14px; padding-top: 11px; }
+.document-list > .document-group + .document-group { margin-top: 9px; }
 .document-group summary svg { width: 15px; height: 15px; flex: none; }
 .document-group-items { border-inline-start-color: var(--border-strong); }
 
-.document-list:not([data-drag-section]) [data-empty-target] { display:none; }
-.document-list[data-drag-section], .document-row { user-select:none; }
+.document-row { display: flex; align-items: center; gap: 7px; user-select: none; }
+.document-row svg { width: 14px; height: 14px; flex: none; color: var(--text-muted); }
+.document-row[aria-current] svg { color: var(--text-bright); }
+.document-row + .document-row { margin-block-start: 2px; }
+.document-more { margin: 12px 6px; }
+.document-upload-indicator {
+  flex: none; width: 7px; height: 7px; margin-inline: 3px; border-radius: 50%;
+  background: var(--accent-indigo-bright);
+}
+.document-upload-indicator[data-state="complete"] { background: var(--accent-green); }
+.document-upload-indicator[data-state="retry"] { background: var(--accent-gold); }
+.document-list[data-dragging] { user-select:none; }
 .document-list .document-group.is-drop-target > summary {
   background:var(--bg-active); outline:1px solid var(--brand); outline-offset:-1px;
 }

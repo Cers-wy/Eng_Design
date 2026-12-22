@@ -8,7 +8,9 @@ mod data_location;
 #[cfg(target_os = "macos")]
 mod document_editor;
 mod documents;
+mod file_formats;
 mod git_sync;
+mod image_host;
 mod library;
 #[cfg(not(target_os = "windows"))]
 mod menu;
@@ -152,7 +154,7 @@ async fn recognize_invoice_image(app: tauri::AppHandle, id: String) -> Result<Va
                 .map_err(error)
         })
         .await?;
-        let pdf = name.to_ascii_lowercase().ends_with(".pdf");
+        let pdf = file_formats::extension(Path::new(&name)) == "pdf";
         tauri::async_runtime::spawn_blocking(move || {
             use std::process::{Command, Stdio};
 
@@ -501,6 +503,14 @@ fn main() {
         work_links,
         search_workspace_records,
         documents::list_documents,
+        documents::move_document_project,
+        documents::document_iteration_choices,
+        documents::find_iteration_document,
+        image_host::configure_image_host,
+        image_host::image_host_token_preview,
+        image_host::test_image_host,
+        image_host::upload_document_image,
+        image_host::finalize_document_image,
         documents::read_document,
         documents::rename_document,
         documents::delete_document,

@@ -2,6 +2,7 @@ import DOMPurify from 'dompurify';
 import Vditor from 'vditor';
 import { icon } from '../core/icons.js';
 import { hydrateMermaid } from './mermaid-render.js';
+import { decorateMarkdownBlocks } from './render-blocks.js';
 
 function codeBlock(pre, code) {
   const frame = document.createElement('section');
@@ -48,6 +49,7 @@ export async function renderReading(page, text, cdn, theme, resolveImage, curren
     if (item.type !== 'checkbox') item.remove();
     else item.disabled = true;
   }
+  decorateMarkdownBlocks(page);
   for (const img of page.querySelectorAll('img')) {
     const path = img.getAttribute('src');
     img.removeAttribute('src');

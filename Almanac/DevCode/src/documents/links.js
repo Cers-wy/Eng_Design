@@ -15,10 +15,12 @@ export function markdownTarget(raw) {
 export function followAnchor(pane, anchor) {
   if (!anchor) { pane.scrollTop = 0; return; }
   const exact = pane.querySelector('#' + CSS.escape(anchor) + ',#' + CSS.escape('user-content-' + anchor));
-  const slug = value => value.trim().toLowerCase().replace(/\s+/g, '-');
-  const target = exact || [...pane.querySelectorAll('h1,h2,h3,h4,h5,h6')].find(h =>
-    slug(h.innerText.replace(/^#+\s*/, '')) === slug(anchor) ||
-    slug(h.id.replace(/^(ir-|user-content-)/, '').replace(/_\d+$/, '')) === slug(anchor));
+  const slug = value => value.normalize('NFC').toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M}_\s-]/gu, '').trim().replace(/[\s-]+/g, '-');
+  const normalizedAnchor = slug(anchor);
+  const target = exact || (normalizedAnchor && [...pane.querySelectorAll('h1,h2,h3,h4,h5,h6')].find(h =>
+    slug(h.innerText) === normalizedAnchor ||
+    slug(h.id.replace(/^(ir-|user-content-)/, '').replace(/_\d+$/, '')) === normalizedAnchor));
   if (!target) throw new Error('未找到文档中的锚点');
   target.scrollIntoView({ block: 'start' });
 }

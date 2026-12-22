@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FILES = """
 .gitignore
-Markdown语法测试.md templates/会议纪要模版.md
+Markdown语法测试.md Markdown全元素编辑测试.md Markdown渲染回归测试.md templates/会议纪要模版.md
 index/app.js index/index.html index/styles.css
 scripts/package-release-source.py
 DevCode/.gitignore DevCode/README.md DevCode/index.html DevCode/editor.html DevCode/package.json DevCode/package-lock.json DevCode/vite.config.js

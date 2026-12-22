@@ -65,11 +65,9 @@ pub struct InputFile {
 }
 
 pub fn read_file(path: &Path, printable: bool) -> Result<InputFile> {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("文件名无效")?
-        .into();
+    let name = crate::file_formats::standard_name(
+        path.file_name().and_then(|name| name.to_str()).ok_or("文件名无效")?
+    );
     let meta = fs::metadata(path).map_err(error)?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > FILE_LIMIT {
         return Err("请选择非空且不超过 32 MB 的普通文件".into());
@@ -85,11 +83,7 @@ pub fn read_file(path: &Path, printable: bool) -> Result<InputFile> {
         return Err("文件为空或超过 32 MB".into());
     }
     if printable {
-        let suffix = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let suffix = crate::file_formats::extension(path);
         let matches = match suffix.as_str() {
             "pdf" => data.starts_with(b"%PDF-"),
             "png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
@@ -368,7 +362,7 @@ impl Store {
             scope => (scope, true),
         };
         let kinds: &[&str] = match base_scope {
-            "home" | "settings" | "tools" => &[],
+            "home" | "settings" | "tools" | "materials" => &[],
             "task-board" => &["project", "status", "category"],
             lane if lane.starts_with("task-column:") => &["task"],
             "tasks" => &["task"],
@@ -1290,7 +1284,7 @@ pub fn restore_snapshot(store: &mut Store, source: &Path) -> Result<()> {
             return Err("备份数据表结构无效".into());
         }
     }
-    let rollback = store.path.with_file_name("before-restore.sqlite");
+    let rollback = store.path.with_file_name(if crate::file_formats::uses_managed_names(&store.path) { "before-restore.engsqlite" } else { "before-restore.sqlite" });
     store.db.backup(MAIN_DB, rollback, None).map_err(error)?;
     let backup = rusqlite::backup::Backup::new(&incoming, &mut store.db).map_err(error)?;
     backup

@@ -86,6 +86,16 @@ function ensureSprite() {
   document.body.prepend(host.firstElementChild);
 }
 
+// Small isolated/contained samples need self-contained SVGs. In particular,
+// WebKit may fail to paint a cross-container <use> in a scaled artboard.
+export function inlineIcon(name, className = '') {
+  const key = aliases[name] || name;
+  const id = symbols.has(key) ? key : 'about';
+  const entry = symbols.get(id);
+  const glyph = glyphs[id] || `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${entry.viewBox}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${entry.body}</svg>`;
+  return className ? glyph.replace('<svg ', `<svg class="${className}" `) : glyph;
+}
+
 export function icon(name, className = '') {
   const key = aliases[name] || name;
   const id = symbols.has(key) ? key : 'about';

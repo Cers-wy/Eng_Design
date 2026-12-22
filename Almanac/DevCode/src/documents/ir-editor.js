@@ -1,5 +1,8 @@
 import { bindMarkdownLinks, followAnchor } from './links.js';
 import { destroyIR, releaseParser, retainParser } from './editor-lifetime.js';
+import { imageDestination, rawImage, rewriteImageLinks } from './image-reference.js';
+import { decorateMarkdownBlocks, decorateMarkdownChanges } from './render-blocks.js';
+import { installIRCompatibility, refreshAllFolds, refreshChangedFolds, toggleFold } from './ir-compatibility.js';
 
 const cdn = new URL('/vditor', document.baseURI).href;
 const dark = () => !document.documentElement.classList.contains('almanac-light');
@@ -12,12 +15,16 @@ export function createLiveMarkdownEditor(container, options) {
   let generation = 0, observer, listeners, focusWhenReady = false;
   let revision = 0;
   let previous, pristine = false;
+  let imageReads = Promise.resolve();
+  let queuedImageBytes = 0;
   const paths = new Map();
+  const imageLinks = new Map();
   function resolveImages() {
-    for (const img of container.querySelectorAll('img[src^="almanac-images-"]')) {
+    for (const img of container.querySelectorAll('img[src^="almanac-images-"], img[src^="https://raw.githubusercontent.com/"], img[src^="https://github.com/"]')) {
       const path = img.getAttribute('src');
+      if (!path.startsWith('almanac-images-') && !rawImage(path)) continue;
       options.onResolveImage(path).then(url => {
-        if (!url || !container.contains(img) || img.getAttribute('src') !== path) return;
+        if (!url || url === path || !container.contains(img) || img.getAttribute('src') !== path) return;
         paths.set(url, path);
         img.src = url;
       });
@@ -25,6 +32,7 @@ export function createLiveMarkdownEditor(container, options) {
   }
   function update(value) {
     for (const [url, path] of paths) value = value.replaceAll(url, path);
+    value = rewriteImageLinks(value, imageLinks);
     pending = false;
     if (value !== text) {
       pristine = false;
@@ -68,6 +76,7 @@ export function createLiveMarkdownEditor(container, options) {
     const ticket = generation;
     listeners = new AbortController();
     const { signal } = listeners;
+    let editingAlert;
     bindMarkdownLinks(container, options.onOpenLink, signal);
     function restore(element) {
       if (generation !== ticket) return;
@@ -85,6 +94,12 @@ export function createLiveMarkdownEditor(container, options) {
       source.readOnly = readOnly;
       source.value = text;
       source.addEventListener('input', () => update(source.value), { signal });
+      source.addEventListener('paste', async event => {
+        const files = [...event.clipboardData.files].filter(file => /^image\/(png|jpeg|gif|webp)$/i.test(file.type));
+        if (readOnly || !files.length) return;
+        event.preventDefault();
+        await insertImages(files, ticket);
+      }, { signal });
       container.append(source);
       restore(source);
       if (focusWhenReady) { focusWhenReady = false; focus(); }
@@ -135,23 +150,24 @@ export function createLiveMarkdownEditor(container, options) {
         markdown: { toc: true, sanitize: true, mathBlockPreview: true, codeBlockPreview: true },
         math: { engine: 'KaTeX' }, hljs: { enable: true, style: code } },
       input(value) { if (ticket === generation) update(value); },
-      upload: { async handler(files) {
-        const startRevision = revision;
-        for (const file of files) {
-          if (!/^image\/(png|jpeg|gif|webp)$/i.test(file.type)) return '请选择图片';
-          const path = await options.onUploadImage(file);
-          if (ticket !== generation || revision !== startRevision) return;
-          if (path) insertValue('![](' + path + ')');
-        }
-      } },
+      upload: { handler: files => insertImages(files, ticket) },
       after() {
         if (ticket !== generation) { destroyIR(editor); return; }
         instance = editor;
         pristine = true;
-        editor.vditor.ir.element.setAttribute('aria-label', 'Markdown 即时渲染');
-        observer = new MutationObserver(resolveImages);
-        observer.observe(element, { subtree: true, childList: true, attributes: true, attributeFilter: ['src'] });
+        const root = editor.vditor.ir.element;
+        root.setAttribute('aria-label', 'Markdown 即时渲染');
+        if (installIRCompatibility(editor.vditor.lute, root, text)) editor.clearStack();
+        refreshAllFolds(root);
+        root.addEventListener('click', event => toggleFold(event, root), { signal, capture: true });
+        observer = new MutationObserver(changes => {
+          if (changes.some(change => change.type !== 'characterData')) resolveImages();
+          decorateMarkdownChanges(changes, root, getSelection());
+          refreshChangedFolds(changes, root);
+        });
+        observer.observe(element, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['src'] });
         resolveImages();
+        decorateMarkdownBlocks(editor.vditor.ir.element);
         if (focusWhenReady) { focusWhenReady = false; focus(); }
         restore(editor.vditor.ir.element);
       },
@@ -164,7 +180,40 @@ export function createLiveMarkdownEditor(container, options) {
     document.addEventListener('selectionchange', () => {
       const current = getSelection();
       if (current.rangeCount && element.contains(current.anchorNode)) selection = current.getRangeAt(0).cloneRange();
+      const point = current.anchorNode;
+      const alert = (point?.nodeType === Node.ELEMENT_NODE ? point : point?.parentElement)?.closest('blockquote[data-md-alert]');
+      const active = alert && element.contains(alert) ? alert : undefined;
+      if (active === editingAlert) return;
+      if (editingAlert) {
+        editingAlert.removeAttribute('data-md-alert-editing');
+        decorateMarkdownChanges([{ target: editingAlert, addedNodes: [] }], element, current);
+      }
+      active?.setAttribute('data-md-alert-editing', '');
+      editingAlert = active;
     }, { signal });
+  }
+  function insertImages(files, ticket) {
+    if (files.some(file => !/^image\/(png|jpeg|gif|webp)$/i.test(file.type))) return '请选择图片';
+    const size = files.reduce((total, file) => total + file.size, 0);
+    if (queuedImageBytes + size > 48 * 1024 * 1024) {
+      options.onError?.('待插入图片超过本次保存容量');
+      return;
+    }
+    const startRevision = revision;
+    const current = () => ticket === generation && revision === startRevision;
+    queuedImageBytes += size;
+    imageReads = imageReads.then(async () => {
+      try {
+        for (const file of files) {
+          if (!current()) break;
+          const path = await options.onUploadImage(file);
+          if (path && current()) insertValue('![](' + path + ')');
+        }
+      } catch (error) {
+        if (current()) options.onError?.(error.message);
+      }
+    }).finally(() => { queuedImageBytes -= size; });
+    return imageReads;
   }
   function scrollRatio() {
     const el = page || source || instance?.vditor.ir.element;
@@ -186,12 +235,38 @@ export function createLiveMarkdownEditor(container, options) {
   }
   mount();
   return {
-    focus, insertValue, flush, destroy: dispose,
+    focus, insertValue,
+    async flush() {
+      if (queuedImageBytes) await imageReads;
+      flush();
+    },
+    destroy() { imageLinks.clear(); dispose(); },
+    linkImage(local, remote) {
+      flush();
+      imageLinks.set(local, remote);
+      // Replace the displayed blob/local source as well as the serialized
+      // markdown. Linking the remote image must not leave a live local copy.
+      for (const img of container.querySelectorAll('img[src]')) {
+        const src = img.getAttribute('src');
+        if (src === local || paths.get(src) === local) img.src = remote;
+      }
+      for (const [url, path] of paths) if (path === local) paths.delete(url);
+      if (!source || source.readOnly) {
+        update(text);
+        return;
+      }
+      const changes = [...source.value.matchAll(imageDestination(local))];
+      for (const match of changes.reverse()) {
+        source.setRangeText(remote, match.index + match[1].length, match.index + match[0].length, 'preserve');
+      }
+      update(source.value);
+    },
     getCursor: () => source?.selectionStart ?? text.length,
     jump(anchor) { followAnchor(page || instance.vditor.ir.element, anchor); },
     setValue(value, nextLive, nextReading, anchor) {
       const outgoing = text;
       revision++;
+      imageLinks.clear();
       text = value;
       live = nextLive;
       reading = nextReading;

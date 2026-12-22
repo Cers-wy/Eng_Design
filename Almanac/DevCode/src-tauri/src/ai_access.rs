@@ -93,7 +93,7 @@ impl Session {
         let target = result
             .as_ref()
             .ok()
-            .and_then(|r| r["code"].as_str().or(r["target"].as_str()))
+            .and_then(|r| r["code"].as_str().or(r["target"].as_str()).or(r["document"].as_str()).or(r["record"].as_str()))
             .unwrap_or("");
         let undo = result
             .as_ref()

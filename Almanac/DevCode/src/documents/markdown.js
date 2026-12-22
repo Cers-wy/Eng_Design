@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it';
+import { extension } from '../core/file-formats.js';
 import DOMPurify from 'dompurify';
 import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
@@ -144,22 +145,13 @@ const editableTokens = new Set(['paragraph_open', 'heading_open', 'bullet_list_o
 
 export const imageType = name => ({
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif',
-})[name.split('.').at(-1)?.toLowerCase()];
+})[extension(name)];
 
 export const imageFolder = id => 'almanac-images-' + id;
 export const localImage = src => Boolean(src && imageType(src) && !/^(?:[a-z][\w+.-]*:|[\\/])/i.test(src));
 export const embeddedImage = src => /^data:image\/(?:png|jpeg|gif|webp|avif);base64,[A-Za-z0-9+/=]+$/i.test(src || '');
 
-export function imageDestination(src) {
-  const variants = [src];
-  try {
-    const decoded = decodeURI(src);
-    if (decoded !== src) variants.push(decoded);
-  } catch { /* Keep the literal reference when it is not URI-encoded. */ }
-  const alternatives = variants.map(value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  const prefix = String.raw`(?:!\[[^\]\n]*\]\(\s*<?|^ {0,3}\[[^\]\n]+\]:\s*<?|<img\b[^>]*?\bsrc=["'])`;
-  return new RegExp(`(${prefix})(?:${alternatives})(?=[>\\s)"'])`, 'gim');
-}
+export { imageDestination } from './image-reference.js';
 
 export function imageReferences(text) {
   return [...new Set([...markdownFragment(parser.render(text)).querySelectorAll('img')]

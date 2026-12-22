@@ -14,7 +14,7 @@ export const getMode = preferences => modes.some(([id]) => id === preferences.mo
 const groups = [
   ['all', '常规', 'settings', '应用', '管理常用设置和客户端连接', '默认 启动 版本 资料库'],
   ['appearance', '外观', 'sun', '应用', '选择应用的默认外观和图标', '主题 深色 浅色 图标 系统 明暗'],
-  ['data', '数据管理', 'database', '数据与隐私', '管理本地资料库和私有 Git 仓库', '保存位置 迁移 资料库 数据库 git 同步 备份 恢复 令牌 token'],
+  ['data', '数据管理', 'database', '数据与隐私', '管理本地资料库、Git 备份和文档图床', '保存位置 迁移 资料库 数据库 git 同步 备份 恢复 令牌 token 图床'],
   ['ai', 'AI 接入', 'link', '集成', '管理客户端的访问范围和操作权限', 'codex antigravity mcp 智能 授权 连接 记录 读写'],
   ['about', '关于', 'about', '信息', '查看 EngDesign 的版本和构建信息', 'EngDesign 作者 版本 版权 更新'],
 ];
@@ -60,7 +60,8 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
   let gitOperation = { busy: false, message: '', error: false };
   let refreshGitControls = () => {};
   let hideToken = () => {};
-  window.addEventListener('blur', () => hideToken());
+  let hideImageToken = () => {};
+  window.addEventListener('blur', () => { hideToken(); hideImageToken(); });
 
   function themeSwitch() {
     const mode = getMode(store.preferences);
@@ -112,7 +113,7 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
     if (group === 'data') return section('本地存储', location() +
       row('迁移资料库', '迁移到空文件夹后，原目录会保留备份',
         `<button type="button" class="pref-text-action" data-action="settings-move-library">${icon('edit')}更改保存位置</button>`)) +
-      section('私有 Git 仓库', renderGit(prefs));
+      section('私有 Git 仓库', renderGit(prefs)) + section('文档图床', renderImageHost(prefs));
     return section('应用偏好', theme() +
       row('应用图标', '查看应用在系统中显示的图标', `<img src="${esc(appIconUrl)}" width="32" height="32" alt="">`, 'appearance')) +
       section('数据管理', location() +
@@ -141,6 +142,145 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
     </section>`;
   }
 
+  function renderImageHost(prefs) {
+    return `<section class="git-config" aria-label="文档图床">
+      <p class="muted">粘贴图片会上传到此 GitHub 仓库。私有仓库图片需要收件人登录 GitHub 并具备仓库访问权限。</p>
+      <form data-image-host>
+        <div class="git-config-fields">
+          ${field('GitHub 仓库地址', 'remote', prefs.imageHostRemote || '', 'url', 'spellcheck="false" placeholder="https://github.com/组织/仓库"')}
+          ${field('访问令牌（Token）', 'token', '', 'password', 'autocomplete="new-password" placeholder="输入具备内容写权限的令牌"')}
+        </div>
+        <div class="git-cloud-actions">
+          <button type="submit" class="icon-btn quiet-action git-action">${icon('save')}<span>保存图床配置</span></button>
+          <button type="button" class="icon-btn quiet-action git-action" data-image-host-test aria-label="测试图片上传" data-tooltip="测试图片上传" disabled>${icon('upload')}</button>
+        </div>
+        <p class="git-config-status" role="status"></p>
+      </form>
+    </section>`;
+  }
+
+  function connectImageHost(form) {
+    if (!form) return;
+    const submit = form.querySelector('[type="submit"]');
+    const test = form.querySelector('[data-image-host-test]');
+    const status = form.querySelector('[role="status"]');
+    const { remote, token } = form.elements;
+    const wrapper = document.createElement('div');
+    wrapper.className = 'git-token';
+    token.replaceWith(wrapper);
+    wrapper.append(token);
+    const eye = document.createElement('button');
+    eye.type = 'button';
+    eye.className = 'icon-btn quiet-action';
+    eye.innerHTML = icon('doc-gg-eye');
+    wrapper.append(eye);
+    let savedMask = '', request = 0, loading = false, busy = false;
+    const matchesRemote = () => Boolean(savedMask && remote.value.trim() === store.preferences.imageHostRemote);
+    const hasDraft = () => !token.readOnly && token.value.length > 0;
+    const setStatus = (message, error = false) => {
+      status.toggleAttribute('data-error', error);
+      status.textContent = message;
+    };
+    function updateActions() {
+      const visible = token.type === 'text';
+      token.placeholder = matchesRemote() ? savedMask : '输入具备内容写权限的令牌';
+      eye.dataset.tooltip = visible ? '隐藏令牌' : '查看令牌';
+      eye.setAttribute('aria-label', eye.dataset.tooltip);
+      eye.setAttribute('aria-pressed', String(visible));
+      eye.disabled = loading || busy || (!matchesRemote() && !hasDraft());
+      submit.disabled = busy;
+      test.disabled = busy || !matchesRemote() || hasDraft();
+      remote.disabled = token.disabled = busy;
+      form.setAttribute('aria-busy', String(busy));
+    }
+    function hide() {
+      request++;
+      loading = false;
+      if (token.readOnly) token.value = '';
+      token.readOnly = false;
+      token.type = 'password';
+      updateActions();
+    }
+    hideImageToken = hide;
+    eye.addEventListener('click', async () => {
+      if (token.type === 'text') return hide();
+      if (hasDraft()) {
+        token.type = 'text';
+        updateActions();
+        return;
+      }
+      if (!matchesRemote()) return;
+      const ticket = ++request;
+      loading = true;
+      updateActions();
+      try {
+        const value = await call('image_host_token_preview', { remote: store.preferences.imageHostRemote, reveal: true });
+        if (!form.isConnected || ticket !== request) return;
+        if (!value) {
+          savedMask = '';
+          setStatus('请重新填写访问令牌', true);
+          return;
+        }
+        token.readOnly = true;
+        token.type = 'text';
+        token.value = value;
+      } catch (error) {
+        if (ticket === request && form.isConnected) setStatus(problemText(error), true);
+      } finally {
+        if (ticket === request) { loading = false; updateActions(); }
+      }
+    });
+    const configuredRemote = store.preferences.imageHostRemote;
+    if (configuredRemote) call('image_host_token_preview', { remote: configuredRemote, reveal: false }).then(mask => {
+      if (!form.isConnected || configuredRemote !== store.preferences.imageHostRemote || busy) return;
+      savedMask = mask || '';
+      updateActions();
+    }).catch(error => { if (form.isConnected) setStatus(problemText(error), true); });
+    form.addEventListener('input', event => {
+      if (event.target === remote || loading) hide();
+      setStatus('');
+      updateActions();
+    });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (busy) return;
+      hide();
+      busy = true;
+      updateActions();
+      setStatus('正在保存…');
+      try {
+        const configured = await call('configure_image_host', { remote: remote.value, token: token.value });
+        token.value = '';
+        remote.value = configured;
+        savedMask = configured ? '********' : '';
+        store.preferences.imageHostRemote = configured;
+        setStatus(configured ? '已保存图床配置' : '已停用图床');
+      } catch (error) {
+        setStatus(problemText(error), true);
+      } finally {
+        busy = false;
+        updateActions();
+      }
+    });
+    test.addEventListener('click', async () => {
+      if (test.disabled) return;
+      hide();
+      busy = true;
+      updateActions();
+      setStatus('正在上传并验证测试图片…');
+      try {
+        const url = await call('test_image_host');
+        setStatus('测试上传成功，图片读取校验一致：' + url);
+      } catch (error) {
+        setStatus(problemText(error), true);
+      } finally {
+        busy = false;
+        updateActions();
+      }
+    });
+    updateActions();
+  }
+
   function connect(root) {
     if (group === 'ai') return connectAI(root.querySelector('[data-ai-access]'), call, aiClient);
     for (const node of root.querySelectorAll('[data-ai-summary]')) {
@@ -155,6 +295,7 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
       path.title = path.textContent = value;
       if (warning) say(warning);
     }).catch(e => path.textContent = problemText(e));
+    connectImageHost(root.querySelector('[data-image-host]'));
     const form = root.querySelector('[data-git-config]');
     if (!form) return;
     const { remote, token } = form.elements;
@@ -366,6 +507,8 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
         else item.removeAttribute('aria-current');
       }
       hideToken();
+      hideImageToken();
+      hideImageToken = () => {};
       content.dataset.settingsGroup = group;
       const [,title,,,description] = groups.find(([id]) => id === group);
       content.innerHTML = `<div class="pref-sheet"><header class="pref-title"><h1 id="pref-title">${title}</h1><p>${description}</p></header>${renderGroup()}</div>`;
@@ -380,7 +523,8 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
     mount, refreshThemeSwitch,
     unmount() {
       hideToken();
-      hideToken = refreshGitControls = () => {};
+      hideImageToken();
+      hideImageToken = hideToken = refreshGitControls = () => {};
     },
     async action(key, value, origin, { refresh = true } = {}) {
       if (key === 'settings-return') {

@@ -11,8 +11,8 @@ export function prototypeUrl({ token, entry }) {
   return convertFileSrc(token, 'almanac-preview') + '/' + entry.split('/').map(encodeURIComponent).join('/');
 }
 
-export function groupFields(store, entries, current = ungrouped) {
-  const options = referenceChoices(store, 'project', current.project);
+export function groupFields(store, entries, current = ungrouped, projectChoices) {
+  const options = projectChoices ?? referenceChoices(store, 'project', current.project);
   if (current.project && !options.some(([id]) => id === current.project)) {
     options.push([current.project, projectTitle(store, current.project), true]);
   }

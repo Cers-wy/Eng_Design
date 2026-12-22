@@ -344,7 +344,7 @@ fn read_tokens(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>
         .unwrap_or_default())
 }
 
-fn save_token(path: &Path, remote: &str, token: &str) -> Result<()> {
+pub(crate) fn save_token(path: &Path, remote: &str, token: &str) -> Result<()> {
     // A corrupt file is replaced rather than blocking the user from re-saving.
     let mut tokens = read_tokens(path).unwrap_or_default();
     // Only the current repository is kept, so replaced repositories do not
@@ -373,7 +373,7 @@ fn save_token(path: &Path, remote: &str, token: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_token(path: &Path, remote: &str) -> Result<String> {
+pub(crate) fn read_token(path: &Path, remote: &str) -> Result<String> {
     read_tokens(path)?
         .get(remote)
         .and_then(|value| value.as_str())
@@ -385,11 +385,21 @@ fn read_token(path: &Path, remote: &str) -> Result<String> {
 
 // Only the active repository can be previewed. Never include credentials in settings snapshots.
 pub fn token_preview(store: &Store, remote: &str, reveal: bool) -> Result<Option<String>> {
-    let current = store.preference("gitRemote")?;
+    token_preview_for(store, "gitRemote", TOKEN_FILE, remote, reveal)
+}
+
+pub(crate) fn token_preview_for(
+    store: &Store,
+    preference: &str,
+    file: &str,
+    remote: &str,
+    reveal: bool,
+) -> Result<Option<String>> {
+    let current = store.preference(preference)?;
     if current.as_ref().and_then(|value| value.as_str()) != Some(remote) {
         return Ok(None);
     }
-    let tokens = read_tokens(&token_file(store)?)?;
+    let tokens = read_tokens(&store.config_dir.join(file))?;
     Ok(tokens
         .get(remote)
         .and_then(|value| value.as_str())

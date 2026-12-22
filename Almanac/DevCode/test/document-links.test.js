@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bindMarkdownLinks, markdownTarget } from '../src/documents/links.js';
+import { bindMarkdownLinks, followAnchor, markdownTarget } from '../src/documents/links.js';
 
 test('external links keep query strings and fragments intact', () => {
   for (const url of ['https://example.org/a?b=1&c=2#d', 'http://example.org', 'mailto:test@example.org']) {
@@ -18,6 +18,19 @@ test('unsupported protocols and invalid escapes do not launch external apps', ()
   for (const href of ['file:///tmp/a.md', 'javascript:void(0)', '//host/path', '#%EF']) {
     assert.throws(() => markdownTarget(href));
   }
+});
+
+test('short punctuation slugs find equivalent Vditor headings', t => {
+  const previous = globalThis.CSS;
+  globalThis.CSS = { escape: value => value };
+  t.after(() => { if (previous) globalThis.CSS = previous; else delete globalThis.CSS; });
+  const hits = [];
+  const heading = { id: 'ir-07---数学公式_17', innerText: '07 · 数学公式', scrollIntoView: () => hits.push('heading') };
+  const exact = { scrollIntoView: () => hits.push('exact') };
+  const pane = { querySelector: value => value.startsWith('#exact') ? exact : null, querySelectorAll: () => [heading] };
+  followAnchor(pane, '07--数学公式');
+  followAnchor(pane, 'exact');
+  assert.deepEqual(hits, ['heading','exact']);
 });
 
 test('modified link presses open before click, once per gesture, including macOS contextmenu', () => {

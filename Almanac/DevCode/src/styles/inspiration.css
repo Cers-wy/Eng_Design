@@ -1,0 +1,76 @@
+.inspiration { max-width: 1620px; margin-inline: auto; padding: 0 clamp(14px, 3vw, 36px) clamp(14px, 3vw, 36px); }
+.inspiration-header { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px 24px; min-height: 40px; margin-block-end: 8px; }
+.inspiration-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.inspiration-filters button { color: var(--text-muted); border-radius: 6px; height: 28px; padding: 0 12px; }
+.inspiration-filters button:is(:hover, [aria-pressed="true"]) { background: var(--bg-active); color: var(--text-bright); }
+.inspiration-result { flex: none; color: var(--text-muted); font-size: var(--font-size-small); font-variant-numeric: tabular-nums; }
+.inspiration-empty { padding: 48px 12px; text-align: center; color: var(--text-muted); }
+.inspiration-lookup input::-webkit-search-cancel-button { appearance: none; }
+.inspiration-lookup > button { display: grid; place-items: center; width: 28px; height: 28px; color: var(--text-muted); }
+.inspiration-lookup > button svg { width: 14px; height: 14px; }
+.inspiration-lookup > button:hover { color: var(--text-bright); }
+#app[data-active-module="materials"] .location-left > .location-title { flex: 0 1 auto; min-width: 0; }
+
+.inspiration-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 258px), 1fr)); gap: 24px 18px; }
+.inspiration-card { position: relative; min-width: 0; content-visibility: auto; contain-intrinsic-block-size: auto 240px; }
+.inspiration-preview {
+  container-type: inline-size;
+  position: relative; isolation: isolate;
+  aspect-ratio: 1.65; min-height: 140px;
+  overflow: clip; border: 1px solid var(--border-edge); border-radius: 10px; background: #f3f3f5;
+}
+.inspiration-artboard {
+  position: absolute; top: 50%; left: 50%;
+  width: 660px;
+  transform: translate(-50%, -50%) scale(.38);
+}
+.inspiration-artboard.compact { width: 392px; transform: translate(-50%, -50%) scale(.64); }
+@container (min-width: 290px) {
+  .inspiration-artboard { transform: translate(-50%, -50%) scale(.44); }
+  .inspiration-artboard.compact { transform: translate(-50%, -50%) scale(.73); }
+}
+@container (min-width: 342px) {
+  .inspiration-artboard { transform: translate(-50%, -50%) scale(.51); }
+  .inspiration-artboard.compact { transform: translate(-50%, -50%) scale(.85); }
+}
+@container (min-width: 400px) {
+  .inspiration-artboard { transform: translate(-50%, -50%) scale(.59); }
+  .inspiration-artboard.compact { transform: translate(-50%, -50%) scale(.99); }
+}
+.inspiration-card > button { position: absolute; z-index: 1; inset: 0; border-radius: inherit; width: 100%; }
+.inspiration-card:has(> button:hover) .inspiration-preview { border-color: var(--border-strong); }
+.inspiration-card > button:focus-visible { outline-offset: -3px; }
+.inspiration-card > header { display: flex; justify-content: space-between; align-items: baseline; min-width: 0; gap: 8px; padding: 9px 1px 0; }
+.inspiration-card > header > div { min-width: 0; }
+.inspiration-card h2 { font-size: 14px; line-height: 21px; }
+.inspiration-card p { color: var(--text-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inspiration-card > header > span { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
+
+/* Independent route: render live controls at their authored size, not scaled thumbnails. */
+.inspiration-detail {
+  min-height: 100%;
+  padding: 16px;
+  overflow: auto;
+}
+.inspiration-detail[data-kind="page"] { padding: 0; background: #fff; }
+.inspiration-live-example { position: relative; min-width: 0; }
+.inspiration-detail[data-kind="page"] .inspiration-live-example { min-width: 620px; min-height: 100%; background: var(--td-white); }
+.inspiration-detail[data-kind="component"] .inspiration-live-example { width: 100%; margin: 0 auto; }
+.inspiration-detail[data-sample="filters"] .inspiration-live-example { min-width: 600px; }
+.inspiration-detail[data-sample="search"] .inspiration-live-example { min-width: 320px; }
+.inspiration-detail[data-sample="table"] .inspiration-live-example { min-width: 620px; }
+.inspiration-detail[data-sample="confirm"] .td-dialog-scrim { min-height: max(270px, calc(100vh - var(--topbar-height) - 32px)); }
+
+/* The panel uses the shared requirement drawer; only its content is styled here. */
+.inspiration-analysis { display: grid; gap: 20px; min-width: 0; }
+.inspiration-analysis > header h2 { font-size: 17px; line-height: 24px; color: var(--text-bright); }
+.inspiration-analysis > header p { margin-top: 4px; color: var(--text-muted); font-size: 12px; }
+.inspiration-analysis section { min-width: 0; }
+.inspiration-analysis section h3 { margin-bottom: 8px; font-size: 14px; font-weight: 600; color: var(--text-bright); }
+.inspiration-analysis section p { margin: 0 0 8px; line-height: 1.65; color: var(--text-primary); overflow-wrap: anywhere; }
+.inspiration-analysis section p:last-child { margin-bottom: 0; }
+.inspiration-palette { display: grid; margin: 0; }
+.inspiration-palette > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 32px; border-bottom: 1px solid var(--separator-soft); }
+.inspiration-palette dt { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-primary); }
+.inspiration-palette dd { margin: 0; color: var(--text-muted); font: 12px/1.4 monospace; text-align: right; overflow-wrap: anywhere; }
+.inspiration-swatch { width: 18px; height: 18px; flex: none; border-radius: 4px; background: var(--swatch); box-shadow: inset 0 0 0 1px var(--border-edge); }

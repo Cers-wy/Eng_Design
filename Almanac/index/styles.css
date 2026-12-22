@@ -90,7 +90,6 @@
   --vivid-amber: #f6a931;
   --vivid-rose: #f86b9e;
   --color-card-strength: 28%;
-  --color-header-strength: 10%;
 
 
   /* 布局尺寸 */
@@ -268,15 +267,15 @@ kbd {
 }
 
 .primary-icon-btn {
-  background: #232534;
-  border: 1px solid #383b54;
-  color: #c9cdf8;
+  background: var(--action-fill);
+  border: 1px solid var(--action-fill);
+  color: var(--action-text);
 }
 
 .primary-icon-btn:hover:not(:disabled) {
-  background: #5c5fbd;
-  border-color: #6c6fd1;
-  color: #ffffff;
+  background: var(--action-hover);
+  border-color: var(--action-hover);
+  color: var(--action-text);
 }
 
 .view-tabs {
@@ -2125,13 +2124,14 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
 :root.almanac-light {
   color-scheme: light;
   --scrollbar-thumb: var(--border-strong);
-  --bg-canvas: #edeef1; --bg-surface: #fafafb; --bg-elevated: #f4f4f6; --bg-hover: #eeeef1;
-  --bg-active: #e6e7ec; --bg-control: #eeeef1; --bg-popover: #fff;
-  --popover-shadow: 0 8px 24px #25273b26;
-  --dialog-shadow: 0 24px 80px #25273b38;
-  --dialog-scrim: #25273b44;
-  --border-subtle: #e8e8eb; --border-edge: #dedee3; --border-strong: #cdced5;
-  --text-bright: #22232a; --text-primary: #393a43; --text-muted: #63646f; --text-quiet: #71727e;
+  --bg-canvas: #faf9f8; --bg-surface: #fff; --bg-elevated: #f8f7f5; --bg-hover: #f4f2ef;
+  --bg-active: #eeebe5; --bg-control: #f4f2ef; --bg-popover: #fff;
+  --popover-shadow: 0 8px 24px #29282726;
+  --dialog-shadow: 0 24px 80px #29282738;
+  --dialog-scrim: #29282744;
+  --border-subtle: #edece7; --border-edge: #eae8e4; --border-strong: #d2cec7;
+  --text-bright: #292827; --text-primary: #494641; --text-muted: #65615b; --text-quiet: #6b6761;
+  --action-fill: #292827; --action-hover: #494641; --action-text: #fff;
   --accent-gold: #8a6107; --accent-gold-soft: #f3ead2; --accent-indigo: #5759b7; --accent-indigo-bright: #5558ab;
   --accent-rose: #a83746; --accent-green: #2d7051; --accent-cyan: #24717e;
   --palette-blue: #304ba5;
@@ -2148,7 +2148,6 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
   --vivid-amber: #f8ab3a;
   --vivid-rose: #f5689e;
   --color-card-strength: 24%;
-  --color-header-strength: 9%;
 
 }
 .almanac-light :is(.panel-card, .kpi-card, .board-col, .board-card, .progress-chart, .inline-chip) {
@@ -2165,12 +2164,9 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
 .almanac-light .tag-pill {
   background: var(--bg-control); color: var(--text-primary); border-color: var(--border-edge);
 }
-.almanac-light :is(.primary-icon-btn, .promote-btn:hover) {
-  background: var(--accent-indigo); border-color: var(--accent-indigo);
-  color: #fff;
-}
-.almanac-light .primary-icon-btn:hover:not(:disabled) {
-  background: var(--accent-indigo-bright); border-color: var(--accent-indigo-bright);
+.promote-btn:hover {
+  background-color: var(--action-fill); border-color: var(--action-fill);
+  color: var(--action-text);
 }
 
 .floating-menu[aria-label="筛选"] { padding: 6px; }
@@ -2216,8 +2212,7 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
 :is(.nav-item, .kpi-card):is([data-nav="home"], [data-nav="tasks"]) {
   --module-tone: var(--palette-blue); --module-vivid: var(--vivid-blue);
 }
-/* Let the ambient tint cross the chrome/content join before it fades out.
-   The neutral canvas also blends across the current sidebar edge. */
+/* The rail controls layout only; the whole window shares one continuous surface. */
 @property --shell-rail {
   syntax: "<length>";
   inherits: true;
@@ -2226,11 +2221,10 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
 
 #app {
   --shell-rail: var(--sidebar-width);
-  background:
-    radial-gradient(ellipse 86% 68% at 8% -8%,
-      color-mix(in srgb, var(--module-vivid) var(--color-header-strength), transparent),
-      transparent 100%),
-    linear-gradient(112deg, var(--bg-canvas), var(--bg-surface) 52%);
+  background: radial-gradient(ellipse at left top,
+    color-mix(in srgb, var(--bg-canvas) 94%, var(--accent-indigo) 6%) 0%,
+    color-mix(in srgb, var(--bg-canvas) 35%, var(--bg-surface)) 38%,
+    var(--bg-surface) 78%);
 }
 #app.sidebar-collapsed { --shell-rail: var(--sidebar-collapsed); }
 #app :is(.shell-topbar, .sidebar, .work-frame, .location-bar, .workspace-body, .main-canvas) {
@@ -2238,12 +2232,12 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
 }
 #app .location-bar { border-bottom-color: transparent; }
 #app #location-icon { color: var(--module-tone); }
-#app :is(.sidebar-nav, .sidebar-settings) .nav-item > .ico { color: var(--module-tone); }
+#app :is(.sidebar-nav, .sidebar-settings) .nav-item > .ico { color: var(--text-quiet); }
 #app :is(.sidebar-nav, .sidebar-settings) .nav-item[aria-current="page"] {
-  --nav-item-background: color-mix(in srgb, var(--module-vivid) 24%, var(--bg-elevated));
-  --nav-item-shadow: inset 0 0 0 1px color-mix(in srgb, var(--module-vivid) 55%, var(--border-edge));
+  --nav-item-background: var(--bg-active);
+  --nav-item-shadow: inset 0 0 0 1px var(--border-edge);
 }
-#app :is(.sidebar-nav, .sidebar-settings) .nav-item[aria-current="page"] > .ico { color: var(--module-tone); }
+#app :is(.sidebar-nav, .sidebar-settings) .nav-item[aria-current="page"] > .ico { color: var(--text-bright); }
 #app .kpi-card {
   background-color: var(--bg-elevated);
   background-image: linear-gradient(145deg,
@@ -2282,8 +2276,8 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
 }
 
 
-/* Reversible shell movement uses the same rail value for the grid and its
-   painted gradient. Do not animate an automatic compact breakpoint. */
+/* Reversible shell movement changes only the grid rail, not the backdrop.
+   Do not animate an automatic compact breakpoint. */
 @media (prefers-reduced-motion: no-preference) and (min-width: 681px) {
   #app.sidebar-motion { transition: --shell-rail 200ms cubic-bezier(.22, .7, .24, 1); }
   #app.sidebar-motion .location-bar { transition: padding-inline-start 200ms cubic-bezier(.22, .7, .24, 1); }
@@ -2301,11 +2295,12 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
     }
   }
 }
-:root.almanac-light #app { background: var(--bg-surface); }
 :root:not(.almanac-light) {
-  --bg-canvas:#1b1d22; --bg-surface:#202228; --bg-elevated:#292c34;
-  --bg-hover:#353944; --bg-active:#393e49; --bg-control:#31353e; --bg-popover:#363a44;
-  --border-subtle:#393d47; --border-edge:#464b57; --border-strong:#636a78;
-  --text-muted:#b0b6c4; --text-quiet:#a3a9b8; --scrollbar-thumb:#505665;
+  --bg-canvas: #292827; --bg-surface: #393735; --bg-elevated: #42403d;
+  --bg-hover: #464542; --bg-active: #4b4946; --bg-control: #464542; --bg-popover: #464542;
+  --border-subtle: #484643; --border-edge: #504e4a; --border-strong: #726e67;
+  --text-bright: #f7f6f1; --text-primary: #e3e1da; --text-muted: #c1bfb8; --text-quiet: #bdbab2;
+  --scrollbar-thumb: #726e67;
+  --action-fill: #f0eee9; --action-hover: #fff; --action-text: #292827;
 }
 #app .sidebar-settings .nav-item:focus-visible { outline:2px solid var(--accent-indigo-bright); outline-offset:-2px; }

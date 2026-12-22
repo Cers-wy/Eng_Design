@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
 };
@@ -15,9 +15,6 @@ use uuid::Uuid;
 const TEXT_LIMIT: usize = 8 * 1024 * 1024;
 const ASSET_LIMIT: usize = 32 * 1024 * 1024;
 const PACKAGE_LIMIT: usize = 48 * 1024 * 1024;
-#[cfg(test)]
-use std::io::Write;
-#[cfg(test)]
 const ASSET_PREFIX: &str = "almanac-images-";
 
 pub fn ensure_tables(db: &Connection) -> Result<()> {
@@ -31,9 +28,14 @@ pub fn ensure_tables(db: &Connection) -> Result<()> {
             document TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
             project TEXT NOT NULL, iteration TEXT
         );
+        CREATE INDEX IF NOT EXISTS document_groups_iteration_idx ON document_groups(project,iteration);
         CREATE TABLE IF NOT EXISTS document_assets (
             document TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
             name TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(document,name)
+        );
+        CREATE TABLE IF NOT EXISTS document_image_uploads (
+            document TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            name TEXT NOT NULL, url TEXT, PRIMARY KEY(document,name)
         );
         CREATE TABLE IF NOT EXISTS document_prototype_files (
             document TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -41,7 +43,39 @@ pub fn ensure_tables(db: &Connection) -> Result<()> {
         );",
     )
     .map_err(error)?;
+    // Upload metadata outlives the local blob. Migrate older libraries without
+    // changing any document content or dropping queued uploads.
+    let old_fk: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_list('document_image_uploads') WHERE [table]='document_assets')",
+        [], |row| row.get(0),
+    ).map_err(error)?;
+    if old_fk {
+        let tx = db.unchecked_transaction().map_err(error)?;
+        tx.execute_batch(
+            "ALTER TABLE document_image_uploads RENAME TO document_image_uploads_old;
+             CREATE TABLE document_image_uploads (
+                document TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, url TEXT, PRIMARY KEY(document,name)
+             );
+             INSERT INTO document_image_uploads SELECT document,name,url FROM document_image_uploads_old;
+             DROP TABLE document_image_uploads_old;",
+        ).map_err(error)?;
+        tx.commit().map_err(error)?;
+    }
     crate::prototypes::ensure_tables(db)
+}
+
+// Never delete an unuploaded image or one still referred to by the saved
+// markdown. Changing the document and releasing its original are atomic.
+pub(crate) fn release_published_assets(db: &Connection, id: &str, markdown: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM document_assets WHERE document=?1
+         AND EXISTS(SELECT 1 FROM document_image_uploads u WHERE u.document=document_assets.document
+           AND u.name=document_assets.name AND u.url IS NOT NULL AND length(u.url)>0)
+         AND instr(?2,'almanac-images-' || ?1 || '/' || name)=0",
+        params![id, markdown],
+    ).map_err(error)?;
+    Ok(())
 }
 
 #[derive(Default, Deserialize, Serialize, PartialEq)]
@@ -92,6 +126,7 @@ pub struct Document {
     markdown: String,
     prototype: Option<String>,
     images: Vec<String>,
+    uploads: HashMap<String, Option<String>>,
     group: DocumentGroup,
 }
 
@@ -99,6 +134,8 @@ pub struct Document {
 pub struct Image {
     name: String,
     data: String,
+    #[serde(default)]
+    upload: bool,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -185,11 +222,7 @@ fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
 }
 
 fn extension(path: &str) -> String {
-    Path::new(path)
-        .extension()
-        .and_then(|part| part.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase()
+    crate::file_formats::extension(Path::new(path))
 }
 
 fn image_type(name: &str) -> Option<&'static str> {
@@ -255,6 +288,34 @@ fn inside(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Resolve the exact relative name first, then its standard/managed counterpart
+/// if it is absent. The original root confinement applies to both candidates.
+fn inside_compatible(root: &Path, relative: &str) -> Result<PathBuf> {
+    match inside(root, relative) {
+        Ok(path) => Ok(path),
+        Err(original) => {
+            let path = Path::new(relative);
+            if !path.components().all(|part| matches!(part, Component::Normal(_)))
+                || !fs::symlink_metadata(root.join(path))
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err(original);
+            }
+            let standard = crate::file_formats::standard_name(relative);
+            let alternate = if standard != relative {
+                PathBuf::from(standard)
+            } else {
+                crate::file_formats::storage_path(path)
+            };
+            if alternate == path {
+                return Err(original);
+            }
+            let alternate = alternate.to_str().ok_or("资源路径无效")?;
+            inside(root, alternate).map_err(|_| original)
+        }
+    }
+}
+
 fn build_prototype(path: PathBuf) -> Result<Prototype> {
     static REFERENCES: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r#"(?i)(?:\b(?:src|href)\s*=\s*|\burl\(\s*|@import\s+|\bfrom\s+|\bimport\s+)[\"']?([^\"'<>\s)]+)"#).unwrap()
@@ -283,7 +344,12 @@ fn build_prototype(path: PathBuf) -> Result<Prototype> {
         if visited.len() > 256 {
             return Err("原型资源超过 256 个".into());
         }
-        let path = match inside(&root, &name) {
+        let resolved = if name == entry {
+            inside(&root, &name)
+        } else {
+            inside_compatible(&root, &name)
+        };
+        let path = match resolved {
             Ok(path) => path,
             Err(_) if name != entry => continue,
             Err(err) => return Err(err),
@@ -355,7 +421,7 @@ pub async fn list_documents(
         let rows = query
             .query_map([offset], |row| {
                 Ok(Summary {
-                    code:row.get(6)?,
+                    code: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
                     id: row.get(0)?,
                     name: row.get(1)?,
                     group: DocumentGroup::read(row, 2)?,
@@ -364,9 +430,89 @@ pub async fn list_documents(
             })
             .map_err(error)?;
         let records = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(error)?;
-        Ok(serde_json::json!({"records":records,"total":total}))
+        if offset > 0 {
+            return Ok(serde_json::json!({"records":records,"total":total}));
+        }
+        let mut catalog = store.db.prepare(
+            "SELECT id,coalesce(payload->>'title','未命名项目'),coalesce(payload->>'enabled',1)<>0
+             FROM records WHERE kind='project'"
+        ).map_err(error)?;
+        let projects = catalog.query_map([], |row| Ok((
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?,
+        ))).map_err(error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(error)?;
+        Ok(serde_json::json!({"records":records,"total":total,"projects":projects}))
     })
     .await
+}
+
+#[tauri::command]
+pub async fn move_document_project(
+    app: tauri::AppHandle,
+    id: String,
+    from: Option<String>,
+    project: Option<String>,
+) -> Result<DocumentGroup> {
+    access(app, move |store| {
+        let tx = store.db.transaction().map_err(error)?;
+        let group = tx.query_row(
+            "SELECT g.project,g.iteration FROM documents d LEFT JOIN document_groups g ON g.document=d.id WHERE d.id=?1",
+            [&id], |row| DocumentGroup::read(row, 0),
+        ).map_err(error)?;
+        if group.project != from {
+            return Err("文档归属已变化，请刷新后重试".into());
+        }
+        if group.project == project {
+            return Ok(group);
+        }
+        if let Some(project) = &project {
+            validate_project(&tx, project)?;
+        }
+        let group = DocumentGroup { project, iteration: None };
+        group.write(&tx, &id)?;
+        crate::library::folders(&tx)?;
+        tx.commit().map_err(error)?;
+        Ok(group)
+    }).await
+}
+
+fn validate_project(db: &Connection, project: &str) -> Result<()> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM records WHERE id=?1 AND kind='project' AND coalesce(json_extract(payload,'$.enabled'),1)<>0)",
+        [project], |row| row.get(0),
+    ).map_err(error)?;
+    if exists { Ok(()) } else { Err("所选项目已停用或不存在，请重新选择".into()) }
+}
+
+#[tauri::command]
+pub async fn document_iteration_choices(app: tauri::AppHandle) -> Result<Vec<DocumentGroup>> {
+    access(app, |store| {
+        let mut query = store.db.prepare(
+            "SELECT DISTINCT project,iteration FROM document_groups WHERE iteration IS NOT NULL"
+        ).map_err(error)?;
+        let rows = query.query_map([], |row| DocumentGroup::read(row, 0)).map_err(error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(error)
+    }).await
+}
+
+#[tauri::command]
+pub async fn find_iteration_document(
+    app: tauri::AppHandle, project: String, version: String, legacy: Uuid,
+) -> Result<(Option<String>, bool)> {
+    access(app, move |store| {
+        let id = store.db.query_row(
+            "SELECT d.id FROM document_groups g JOIN documents d ON d.id=g.document
+             WHERE g.project=?1 AND g.iteration=?2 ORDER BY d.updated_at DESC,d.rowid DESC LIMIT 1",
+            params![project, version], |row| row.get::<_,String>(0),
+        ).optional().map_err(error)?;
+        if id.is_some() { return Ok((id, false)); }
+        let legacy = legacy.to_string();
+        let compatible = store.db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM document_groups WHERE document=d.id)
+                AND NOT EXISTS(SELECT 1 FROM meeting_notes WHERE document=d.id)
+             FROM documents d WHERE d.id=?1", [&legacy], |row| row.get::<_,bool>(0),
+        ).optional().map_err(error)?;
+        Ok((compatible.filter(|value| *value).map(|_| legacy), compatible.is_some()))
+    }).await
 }
 
 #[tauri::command]
@@ -397,11 +543,17 @@ pub async fn read_document(app: tauri::AppHandle, id: String) -> Result<Document
             .map_err(error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(error)?;
+        let mut queued = store.db.prepare(
+            "SELECT name,url FROM document_image_uploads WHERE document=?1"
+        ).map_err(error)?;
+        let uploads = queued.query_map([&id], |row| Ok((row.get(0)?,row.get(1)?)))
+            .map_err(error)?.collect::<rusqlite::Result<HashMap<_,_>>>().map_err(error)?;
         Ok(Document {meeting, folder,
             name,
             markdown,
             prototype,
             images,
+            uploads,
             group,
         })
     })
@@ -437,7 +589,7 @@ pub async fn load_document_image(path: PathBuf, reference: String) -> Result<Res
             return Err("图片格式暂不支持".into());
         }
         Ok(Response::new(read_bounded(
-            &inside(&root, &relative)?,
+            &inside_compatible(&root, &relative)?,
             ASSET_LIMIT,
         )?))
     })
@@ -566,6 +718,8 @@ pub async fn delete_document(app: tauri::AppHandle, id: Uuid) -> Result<()> {
 }
 
 pub(crate) fn markdown_copy_name(title: &str) -> String {
+    let title = crate::file_formats::standard_name(title);
+    let title = title.as_str();
     let extension = extension(title);
     let (stem, suffix) = if matches!(extension.as_str(), "md" | "markdown") {
         let (stem, suffix) = title.rsplit_once('.').expect("known extension");
@@ -612,9 +766,8 @@ pub(crate) fn markdown_copy_name(title: &str) -> String {
     format!("{trimmed}.{suffix}")
 }
 
-#[cfg(test)]
-fn write_markdown_copy(db: &Connection, id: &str, directory: &Path) -> Result<()> {
-    let (title, markdown): (String, String) = db
+pub(crate) fn write_markdown_copy(db: &Connection, id: &str, directory: &Path) -> Result<()> {
+    let (title, mut markdown): (String, String) = db
         .query_row(
             "SELECT name,markdown FROM documents WHERE id=?1",
             [id],
@@ -632,17 +785,34 @@ fn write_markdown_copy(db: &Connection, id: &str, directory: &Path) -> Result<()
     let mut created = false;
     while let Some(row) = rows.next().map_err(error)? {
         let name: String = row.get(0).map_err(error)?;
-        if !image_name(&name) || !markdown.contains(&format!("{asset_name}/{name}")) {
+        if !image_name(&name) {
             continue;
+        }
+        // Markdown images normally already use their standard extension.
+        // Accept legacy prefixed image names too, without changing the saved document.
+        let standard = crate::file_formats::standard_name(&name);
+        let source = format!("{asset_name}/{name}");
+        let destination = format!("{asset_name}/{standard}");
+        if !markdown.contains(&source) && !markdown.contains(&destination) {
+            continue;
+        }
+        if source != destination {
+            // Rewrite only a local Markdown/HTML destination, not a remote URL.
+            let pattern = regex::Regex::new(&format!(
+                r#"(?im)((?:!?\[(?:\\.|[^\]\\\n])*\]\(\s*<?|^ {{0,3}}\[[^\]\n]+\]:\s*<?|<img\b[^>]*?\bsrc\s*=\s*["'])){}([>\s)"'])"#,
+                regex::escape(&source)
+            )).map_err(error)?;
+            markdown = pattern.replace_all(&markdown, |captures: &regex::Captures<'_>| {
+                format!("{}{destination}{}", &captures[1], &captures[2])
+            }).into_owned();
         }
         if !created {
             fs::create_dir(&asset_dir).map_err(error)?;
             created = true;
         }
-        let bytes: Vec<u8> = row.get(1).map_err(error)?;
-        fs::File::create_new(asset_dir.join(name))
+        fs::File::create_new(asset_dir.join(standard))
             .map_err(error)?
-            .write_all(&bytes)
+            .write_all(row.get_ref(1).map_err(error)?.as_blob().map_err(error)?)
             .map_err(error)?;
     }
     fs::File::create_new(directory.join(markdown_copy_name(&title)))
@@ -652,14 +822,25 @@ fn write_markdown_copy(db: &Connection, id: &str, directory: &Path) -> Result<()
     Ok(())
 }
 
+// Each explicit export is a new, isolated snapshot. A failed export is cleaned
+// up automatically and no existing export or managed library file is overwritten.
+fn create_markdown_copy(db: &Connection, id: &str) -> Result<tempfile::TempDir> {
+    let folder = tempfile::Builder::new()
+        .prefix("EngDesign-Markdown-")
+        .tempdir()
+        .map_err(error)?;
+    write_markdown_copy(db, id, folder.path())?;
+    Ok(folder)
+}
+
 #[tauri::command]
 pub async fn open_document_folder(app: tauri::AppHandle, id: Uuid) -> Result<()> {
-    access(app, move |store| {
-        crate::library::refresh(store, false)?;
-        let folder = crate::library::document_dir(&store.db, &id.to_string())?;
-        crate::open_local_folder(&crate::library::root(store).join(folder))
-    })
-    .await
+    let folder = access(app, move |store| create_markdown_copy(&store.db, &id.to_string())).await?;
+    crate::open_local_folder(folder.path())?;
+    // Finder/Explorer and the user must be able to access the copy after this call.
+    // The system temporary directory may be cleaned by the OS; copy it to keep it.
+    let _ = folder.keep();
+    Ok(())
 }
 
 fn meeting_name(db: &Connection, day: &str) -> Result<String> {
@@ -717,15 +898,6 @@ pub(crate) fn persist_in(
     prototype: Option<Arc<Prototype>>,
 ) -> Result<String> {
     let id = draft.id.to_string();
-    if draft.meeting {
-        if prototype.is_some() {
-            return Err("会议纪要不支持关联原型".into());
-        }
-        // Meetings can be filed by project, but never inherit a PRD iteration.
-        if let Some(group) = draft.group.as_mut() {
-            group.iteration = None;
-        }
-    }
     if draft.markdown.len() > TEXT_LIMIT {
         return Err("文档内容超出大小限制".into());
     }
@@ -746,6 +918,14 @@ pub(crate) fn persist_in(
         return Err(
             "该文档已被其他操作修改或移除。当前更改已保留，请先复制需要保留的内容。".into(),
         );
+    }
+    if draft.meeting && current.as_ref().is_none_or(|previous| !previous.meeting) {
+        if prototype.is_some() {
+            return Err("会议纪要转换时无法关联原型".into());
+        }
+        if let Some(group) = &mut draft.group {
+            group.iteration = None;
+        }
     }
     tx.execute(
             "INSERT INTO documents (id,name,markdown) VALUES (?1,?2,?3)
@@ -769,13 +949,7 @@ pub(crate) fn persist_in(
                 .as_ref()
                 .and_then(|item| item.group.project.as_ref());
             if previous != Some(project) {
-                let exists = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM records WHERE id=?1 AND kind='project' AND coalesce(json_extract(payload,'$.enabled'),1)<>0)",
-                        [project], |row| row.get::<_, bool>(0),
-                    ).map_err(error)?;
-                if !exists {
-                    return Err("所选项目已停用或不存在，请重新选择".into());
-                }
+                validate_project(tx, project)?;
             }
         } else if group.iteration.is_some() {
             return Err("请先选择项目，再填写迭代".into());
@@ -829,13 +1003,192 @@ pub(crate) fn persist_in(
             params![id, image.name, data],
         )
         .map_err(error)?;
+        if image.upload && draft.markdown.contains(&format!("almanac-images-{id}/{}", image.name)) {
+            tx.execute("INSERT OR IGNORE INTO document_image_uploads (document,name) VALUES (?1,?2)",
+                params![id, image.name]).map_err(error)?;
+        }
     }
+    // Keep the URL mapping for undo/reopen and any in-flight request even if
+    // the user temporarily removes the reference. Unreferenced pending jobs
+    // are not uploaded by the workspace.
+    release_published_assets(tx, &id, &draft.markdown)?;
     Ok(name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_markdown_alias_as_utf8_with_standard_copy_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("说明.engmd");
+        fs::write(&path, "# 正文").unwrap();
+        assert_eq!(tauri::async_runtime::block_on(load_document_source(path.clone())).unwrap(), "# 正文");
+        assert_eq!(markdown_copy_name("说明.engmd"), "说明.md");
+        fs::write(&path, [0xff]).unwrap();
+        assert!(tauri::async_runtime::block_on(load_document_source(path)).is_err());
+    }
+
+    #[test]
+    fn managed_resource_lookup_prefers_exact_names_and_stays_inside_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        fs::write(root.join("pic.png"), b"standard").unwrap();
+        fs::write(root.join("pic.engpng"), b"managed").unwrap();
+        assert_eq!(fs::read(inside_compatible(&root, "pic.png").unwrap()).unwrap(), b"standard");
+        assert_eq!(fs::read(inside_compatible(&root, "pic.engpng").unwrap()).unwrap(), b"managed");
+        fs::remove_file(root.join("pic.engpng")).unwrap();
+        assert_eq!(fs::read(inside_compatible(&root, "pic.engpng").unwrap()).unwrap(), b"standard");
+        fs::write(dir.path().join("outside.engpng"), b"outside").unwrap();
+        assert!(inside_compatible(&root, "../outside.png").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("outside.engpng"), root.join("linked.engpng")).unwrap();
+            assert!(inside_compatible(&root, "linked.png").is_err());
+        }
+    }
+
+    #[test]
+    fn managed_markdown_reimports_images_with_standard_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("说明.engmd");
+        fs::write(&path, "# 说明\n![](assets/pic.png)").unwrap();
+        fs::create_dir(dir.path().join("assets")).unwrap();
+        fs::write(dir.path().join("assets/pic.engpng"), b"\x89PNG\r\n\x1a\nfixture").unwrap();
+        assert!(tauri::async_runtime::block_on(
+            load_document_image(path, "assets/pic.png".into())
+        ).is_ok(), "专用格式的 Markdown 重导入必须恢复引用的专用图片");
+    }
+
+    #[test]
+    fn managed_html_reimports_referenced_styles_and_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.enghtml");
+        fs::write(&path, "<link rel='stylesheet' href='style.css'><script src='script.js'></script>").unwrap();
+        fs::write(dir.path().join("style.engcss"), "body { color: red }").unwrap();
+        fs::write(dir.path().join("script.engjs"), "console.log('fixture')").unwrap();
+        let preview = build_prototype(path).unwrap();
+        assert_eq!(preview.files.get("style.css").map(Vec::as_slice), Some(b"body { color: red }".as_slice()));
+        assert_eq!(preview.files.get("script.js").map(Vec::as_slice), Some(b"console.log('fixture')".as_slice()));
+    }
+
+    #[test]
+    fn html_alias_uses_existing_preview_resource_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.enghtml");
+        fs::write(&path, "<link rel='stylesheet' href='style.css'>").unwrap();
+        fs::write(dir.path().join("style.css"), "body { color: red }").unwrap();
+        let preview = build_prototype(path).unwrap();
+        assert_eq!(preview.entry, "index.enghtml");
+        assert!(preview.files.contains_key("style.css"));
+        assert_eq!(content_type(&preview.entry), Some("text/html; charset=utf-8"));
+    }
+
+    #[test]
+    fn pasted_image_job_survives_reopen_with_only_the_referenced_asset() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("test.sqlite");
+        let id = Uuid::new_v4();
+        let name = format!("{}.png", Uuid::new_v4());
+        let ignored = format!("{}.png", Uuid::new_v4());
+        let markdown = format!("![](almanac-images-{id}/{name})");
+        let mut store = crate::store::Store::open(path.clone()).unwrap();
+        let draft = serde_json::from_value(serde_json::json!({
+            "id": id, "name": "示例.md", "markdown": markdown,
+            "images": [
+                {"name": name, "data":"iVBORw0KGgo=", "upload":true},
+                {"name": ignored, "data":"iVBORw0KGgo=", "upload":true}
+            ],
+        })).unwrap();
+        persist_document(&mut store.db, draft, None).unwrap();
+        drop(store);
+        let store = crate::store::Store::open(path).unwrap();
+        let queued: (String, Option<String>, Vec<u8>) = store.db.query_row(
+            "SELECT u.name,u.url,a.data FROM document_image_uploads u
+             JOIN document_assets a ON a.document=u.document AND a.name=u.name",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap();
+        assert_eq!(queued, (name, None, vec![137,80,78,71,13,10,26,10]));
+        let count: u32 = store.db.query_row("SELECT count(*) FROM document_image_uploads", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn saving_remote_reference_removes_only_the_published_blob_and_mirror() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("数据库/业务数据.sqlite");
+        let mut store = crate::store::Store::open(path.clone()).unwrap();
+        let id = Uuid::new_v4();
+        let name = format!("{}.png", Uuid::new_v4());
+        let pending = format!("{}.png", Uuid::new_v4());
+        let local = format!("almanac-images-{id}/{name}");
+        let pending_ref = format!("almanac-images-{id}/{pending}");
+        let markdown = format!("![已上传]({local})\n![待上传]({pending_ref})");
+        persist_document(&mut store.db, serde_json::from_value(serde_json::json!({
+            "id":id,"name":"图片测试.md","markdown":markdown,
+            "images":[{"name":name,"data":"AQID","upload":true},{"name":pending,"data":"BAUG","upload":true}]
+        })).unwrap(), None).unwrap();
+        let remote = "https://raw.githubusercontent.com/team/pictures/main/one.png";
+        store.db.execute("UPDATE document_image_uploads SET url=?1 WHERE document=?2 AND name=?3",
+            params![remote,id.to_string(),name]).unwrap();
+        crate::library::refresh(&store, true).unwrap();
+        let files = || -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(temp.path().join(crate::library::INDEX)).unwrap()).unwrap()
+        };
+        let digest = crate::library::digest(&[1,2,3]);
+        assert!(files().as_object().unwrap().values().any(|v| v.as_str()==Some(digest.as_str())));
+        let draft = |value: &str| serde_json::from_value(serde_json::json!({
+            "id":id,"name":"图片测试.md","markdown":value,"images":[],
+            "original":{"name":"图片测试.md","markdown":markdown,"prototype":null,"meeting":false,"group":{}}
+        })).unwrap();
+        // A failed save or a still-local reference cannot release the blob.
+        let incorrect = serde_json::from_value(serde_json::json!({
+            "id":id,"name":"图片测试.md","markdown":"错误","images":[]
+        })).unwrap();
+        assert!(persist_document(&mut store.db, incorrect, None).is_err());
+        let count = |store: &crate::store::Store| store.db.query_row(
+            "SELECT count(*) FROM document_assets WHERE document=?1", [id.to_string()], |r| r.get::<_,u32>(0)
+        ).unwrap();
+        assert_eq!(count(&store),2);
+        let updated = markdown.replace(&local,remote);
+        persist_document(&mut store.db, draft(&updated), None).unwrap();
+        crate::library::refresh(&store, false).unwrap();
+        assert_eq!(count(&store),1);
+        assert!(!files().as_object().unwrap().values().any(|v| v.as_str()==Some(digest.as_str())));
+        let pending_digest=crate::library::digest(&[4,5,6]);
+        assert!(files().as_object().unwrap().values().any(|v| v.as_str()==Some(pending_digest.as_str())));
+        assert_eq!(store.db.query_row("SELECT url FROM document_image_uploads WHERE document=?1 AND name=?2",
+            params![id.to_string(),name], |r| r.get::<_,String>(0)).unwrap(),remote);
+        drop(store);
+        let store = crate::store::Store::open(path).unwrap();
+        assert_eq!(count(&store),1);
+        crate::library::verify(&store.db).unwrap();
+    }
+
+    #[test]
+    fn old_image_upload_schema_migrates_without_losing_pending_images() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("test.sqlite");
+        let store = crate::store::Store::open(path.clone()).unwrap();
+        store.db.execute_batch(
+            "DROP TABLE document_image_uploads;
+             CREATE TABLE document_image_uploads(document TEXT NOT NULL,name TEXT NOT NULL,url TEXT,
+                PRIMARY KEY(document,name),FOREIGN KEY(document,name) REFERENCES document_assets(document,name) ON DELETE CASCADE);
+             INSERT INTO documents(id,name,markdown) VALUES('doc','test.md','test');
+             INSERT INTO document_assets VALUES('doc','p.png',x'0102');
+             INSERT INTO document_image_uploads VALUES('doc','p.png',NULL);"
+        ).unwrap();
+        drop(store);
+        let store = crate::store::Store::open(path).unwrap();
+        let fk: String = store.db.query_row("SELECT [table] FROM pragma_foreign_key_list('document_image_uploads')",[],|r|r.get(0)).unwrap();
+        assert_eq!(fk,"documents");
+        assert_eq!(store.db.query_row("SELECT count(*) FROM document_image_uploads WHERE url IS NULL",[],|r|r.get::<_,u32>(0)).unwrap(),1);
+        assert_eq!(store.db.query_row("SELECT data FROM document_assets",[],|r|r.get::<_,Vec<u8>>(0)).unwrap(),vec![1,2]);
+        crate::library::verify(&store.db).unwrap();
+    }
 
     #[test]
     fn meeting_sequences_and_conversion_move_copies_atomically() {
@@ -1080,6 +1433,65 @@ mod tests {
             "copy must never overwrite existing paths"
         );
         assert_eq!(markdown_copy_name("报告?草稿"), "报告_草稿.md");
+    }
+
+    #[test]
+    fn standard_export_preserves_remote_images_and_normalizes_legacy_local_images() {
+        let db = Connection::open_in_memory().unwrap();
+        ensure_tables(&db).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let old = format!("{}.engpng", Uuid::new_v4());
+        let standard = crate::file_formats::standard_name(&old);
+        let local = format!("{ASSET_PREFIX}{id}/{old}");
+        let new_local = format!("{ASSET_PREFIX}{id}/{standard}");
+        let remote = format!("https://example.invalid/{local}");
+        let markdown = format!(
+            "# 标准导出\n![本地]({local} \"标题\")\n![引用][pic]\n[pic]: <{local}>\n<img src=\"{local}\">\n![远程]({remote})\n![远程2](https://example.invalid/a.png)"
+        );
+        db.execute(
+            "INSERT INTO documents(id,name,markdown) VALUES (?1,?2,?3)",
+            params![id, "测试.engmd", markdown],
+        ).unwrap();
+        db.execute(
+            "INSERT INTO document_assets(document,name,data) VALUES (?1,?2,x'89504e470d0a1a0a')",
+            params![id, old],
+        ).unwrap();
+
+        let folder = create_markdown_copy(&db, &id).unwrap();
+        let expected = format!(
+            "# 标准导出\n![本地]({new_local} \"标题\")\n![引用][pic]\n[pic]: <{new_local}>\n<img src=\"{new_local}\">\n![远程]({remote})\n![远程2](https://example.invalid/a.png)"
+        );
+        assert_eq!(fs::read_to_string(folder.path().join("测试.md")).unwrap(), expected);
+        assert_eq!(fs::read(folder.path().join(&new_local)).unwrap(), b"\x89PNG\r\n\x1a\n");
+        assert!(!folder.path().join(&local).exists());
+        assert_eq!(db.query_row("SELECT markdown FROM documents WHERE id=?1", [&id],
+            |row| row.get::<_, String>(0)).unwrap(), markdown);
+    }
+
+    #[test]
+    fn repeated_exports_are_independent_saved_snapshots_without_unused_images() {
+        let db = Connection::open_in_memory().unwrap();
+        ensure_tables(&db).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let remote = "# 版本一\n![远程](https://example.invalid/picture.png)";
+        db.execute("INSERT INTO documents(id,name,markdown) VALUES (?1,?2,?3)",
+            params![id, "报告.engmd", remote]).unwrap();
+        let unused = format!("{}.png", Uuid::new_v4());
+        db.execute("INSERT INTO document_assets(document,name,data) VALUES (?1,?2,x'0102')",
+            params![id, unused]).unwrap();
+
+        let first = create_markdown_copy(&db, &id).unwrap();
+        assert_eq!(fs::read_dir(first.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(first.path().join("报告.md")).unwrap(), remote);
+        fs::write(first.path().join("报告.md"), "用户修改的副本").unwrap();
+
+        db.execute("UPDATE documents SET markdown=?2 WHERE id=?1", params![id, "# 版本二"]).unwrap();
+        let second = create_markdown_copy(&db, &id).unwrap();
+        assert_ne!(first.path(), second.path());
+        assert_eq!(fs::read_to_string(first.path().join("报告.md")).unwrap(), "用户修改的副本");
+        assert_eq!(fs::read_to_string(second.path().join("报告.md")).unwrap(), "# 版本二");
+        assert_eq!(fs::read_dir(second.path()).unwrap().count(), 1);
+        assert!(create_markdown_copy(&db, &Uuid::new_v4().to_string()).is_err());
     }
 
     #[test]

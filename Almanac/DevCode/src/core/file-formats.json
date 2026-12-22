@@ -1,0 +1,6 @@
+[
+  "md", "markdown", "txt", "pdf", "png", "jpg", "jpeg", "gif", "webp",
+  "avif", "bmp", "svg", "ico", "html", "htm", "css", "js", "mjs",
+  "woff", "woff2", "ttf", "json", "csv", "doc", "docx", "xls", "xlsx",
+  "ppt", "pptx", "zip", "xml", "sqlite", "sqlite3", "db", "webm", "mp4", "mov", "mp3", "wav", "heic", "tif", "tiff", "rar", "7z", "gz", "tar", "yaml", "yml", "log", "wasm", "map", "otf"
+]

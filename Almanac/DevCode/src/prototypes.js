@@ -1,6 +1,7 @@
 import { readBatches } from './core/batches.js';
 import { skeleton } from './core/skeleton.js';
 import { call, chooseFiles, fileName } from './core/api.js';
+import { standardName } from './core/file-formats.js';
 import { PAGE_SIZE, paginate, paginationControls } from './core/pagination.js';
 import { workspaceSearch } from './core/workspace-search.js';
 import { button, confirmDelete, dialogButton, esc, field, icon, openModal, problemText, say } from './core/ui.js';
@@ -216,7 +217,7 @@ export function prototypesWorkspace(store) {
       const options = await groupOptions();
       if (!options) return;
       const group = groupFields(store, options);
-      const win = openModal('上传原型', field('原型名称', 'name', fileName(path).replace(/\.html?$/i, ''), 'text', 'required maxlength="240"') +
+      const win = openModal('上传原型', field('原型名称', 'name', standardName(fileName(path)).replace(/\.html?$/i, ''), 'text', 'required maxlength="240"') +
         group.html + `<iframe class="prototype-upload-preview" title="待上传原型" sandbox="allow-scripts"
           referrerpolicy="no-referrer" src="${esc(prototypeUrl(location))}"></iframe>`, {
         origin, compact: true, closeLabel: '取消', onChange: group.onChange,

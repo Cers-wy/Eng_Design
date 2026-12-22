@@ -5,6 +5,7 @@ import './workspace.css';
 import './reading.css';
 import './editor-page.css';
 import { decodeImage } from './image-transfer.js';
+import { rawImage } from './image-reference.js';
 import { createLiveMarkdownEditor } from './ir-editor.js';
 
 const container = document.querySelector('.document-editor-host');
@@ -12,7 +13,6 @@ const post = (...args) => window.webkit.messageHandlers.documentEditor.postMessa
 let editor, revision, reading, sequence = 0;
 const requests = new Map();
 const images = new Map();
-const uploads = new Set();
 function request(kind, ...args) {
   const id = ++sequence;
   return new Promise(resolve => {
@@ -22,11 +22,12 @@ function request(kind, ...args) {
 }
 
 function resolveImage(path) {
-  if (/^data:image\/(?:png|jpeg|gif|webp|avif);base64,/i.test(path)) return Promise.resolve(path);
+  if (/^data:image\/(?:png|jpeg|gif|webp|avif);base64,/i.test(path) || rawImage(path)) return Promise.resolve(path);
   if (!images.has(path)) {
     const current = revision;
     images.set(path, request('image', path).then(data => {
-      if (!data || current !== revision) return null;
+      if (current !== revision) return null;
+      if (!data) return rawImage(path) ? path : null;
       // Blob URLs are local to the child's non-persistent data store.
       return URL.createObjectURL(decodeImage(data));
     }));
@@ -40,15 +41,12 @@ function upload(file) {
     return '';
   }
   const current = revision;
-  const pending = new Promise(resolve => {
+  return new Promise(resolve => {
     const reader = new FileReader();
     reader.onload = () => resolve(current === revision ? request('upload', reader.result) : '');
     reader.onerror = () => { post('error', current, '无法读取图片'); resolve(''); };
     reader.readAsDataURL(file);
   });
-  uploads.add(pending);
-  pending.finally(() => uploads.delete(pending));
-  return pending;
 }
 
 window.receiveDocumentMessage = async ([kind, version, ...args]) => {
@@ -78,14 +76,23 @@ window.receiveDocumentMessage = async ([kind, version, ...args]) => {
         requests.delete(args[0]);
         break;
       case 'flush':
-        while (uploads.size) await Promise.all(uploads);
+        await editor.flush();
         if (revision !== version) return;
-        editor.flush();
         post('flushed', revision, args[0], editor.getCursor());
         break;
       case 'focus': editor.focus(); break;
       case 'mode': reading = args[1]; editor.setMode(...args); break;
       case 'insert': editor.insertValue(args[0]); break;
+      case 'link-image': {
+        const [local, remote] = args;
+        editor.linkImage(local, remote);
+        for (const path of [local, remote]) {
+          const result = images.get(path);
+          images.delete(path);
+          result?.then(url => { if (url?.startsWith('blob:')) URL.revokeObjectURL(url); });
+        }
+        break;
+      }
       case 'jump': editor.jump(args[0]); break;
       case 'theme':
         document.documentElement.classList.toggle('almanac-light', args[0]);

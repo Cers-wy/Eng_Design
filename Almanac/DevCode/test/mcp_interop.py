@@ -1,5 +1,10 @@
 """Run only from the ignored Rust test, with its disposable Store."""
 import json
+import hashlib
+import base64
+import io
+import zipfile
+import time
 import os
 from pathlib import Path
 import signal
@@ -9,7 +14,7 @@ import sys
 from contextlib import ExitStack
 
 exe, root = sys.argv[1:]
-db_path = (Path(root) / "数据库/业务数据.sqlite").resolve()
+db_path = (Path(root) / "数据库/业务数据.engsqlite").resolve()
 fixture = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)
 if set(fixture.execute("SELECT id FROM records WHERE kind='project'")) != {("p",), ("q",), ("private",)}:
     raise RuntimeError("仅允许在隔离模拟库中测试")
@@ -64,6 +69,10 @@ with ExitStack() as stack:
         client.call("notifications/initialized", {}, True)
         names = {t["name"] for t in client.call("tools/list", {})["tools"]}
         assert ("delivery_report" in names) == allowed and "create_requirement" not in names
+        assert ("list_record_files" in names) == allowed
+        assert "list_document_files" in names
+        assert "read_document_file" in names
+        assert client.call("tools/call", {"name": "read_record_file", "arguments": {}})["isError"]
         assert client.call("tools/call", {"name": "create_requirement", "arguments": {}})["isError"]
 
     # A managed, workflow-only grant must fail closed after revocation.
@@ -78,6 +87,8 @@ with ExitStack() as stack:
     managed.call("notifications/initialized", {}, True)
     names = {t["name"] for t in managed.call("tools/list", {})["tools"]}
     assert "delivery_report" in names and "list_documents" not in names
+    assert {"list_record_files", "read_record_file"} <= names
+    assert not {"list_document_files", "read_document_file"} & names
     request = {"name": "list_projects", "arguments": {}}
     result = managed.call("tools/call", request)
     assert len(json.loads(result["content"][0]["text"])["projects"]) == 1
@@ -98,7 +109,7 @@ with ExitStack() as stack:
         reply = dynamic.call("tools/call", request)
         return json.loads(reply["content"][0]["text"])["projects"]
     assert len(enabled()) == 3
-    db = sqlite3.connect(Path(root) / "数据库/业务数据.sqlite")
+    db = sqlite3.connect(db_path)
     with db:
         db.execute("UPDATE records SET payload=json_set(payload,'$.enabled',0) WHERE kind='project'")
     assert not enabled()
@@ -122,7 +133,8 @@ with ExitStack() as stack:
     assert init["protocolVersion"] == "2025-03-26"
     peer.call("notifications/initialized", {}, True)
     tools = peer.call("tools/list", {})["tools"]
-    assert len(tools) == 16
+    assert len(tools) == 20
+    assert {"list_document_files", "read_document_file", "list_record_files", "read_record_file"} <= {t["name"] for t in tools}
 
     # No user profile, model turn, or permanent client registration.
     (home / "config.toml").write_text(
@@ -165,11 +177,41 @@ with ExitStack() as stack:
     invoke(app, "append_document", dict(read, revision=doc["revision"], markdown="!", requestId="three"), True)
     invoke(app, "append_document", dict(read, revision=edited["revision"], markdown="!", requestId="four"))
     assert invoke(peer, "read_document", read)["markdown"] == "# 修订\n甲\n甲!"
+    managed_docs = Path(root) / "文档"
+    copies = list(managed_docs.rglob("验收.engmd"))
+    assert len(copies) == 1 and copies[0].read_text(encoding="utf-8") == "# 修订\n甲\n甲!"
+    assert not list(managed_docs.rglob("验收.md")), "MCP writes must use managed Markdown names"
     invoke(peer, "read_document", dict(read, project=projects[1]["code"]), True)
     invoke(peer, "read_document", dict(read, kind="ME"), True)
     invoke(peer, "list_documents", dict(scope, project="private"), True)
     assert len(invoke(app, "list_documents", scope)["documents"]) == 1
     assert invoke(app, "read_document", read)["iteration"] == "V1"
+    # Standard-format document snapshots must retain relative Markdown images.
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jM1sAAAAASUVORK5CYII=")
+    image = "12345678-1234-1234-1234-123456789abc.png"
+    asset = "almanac-images-" + doc["id"] + "/" + image
+    body = "# 修订\n甲\n甲!\n![示意](" + asset + ")"
+    db = sqlite3.connect(db_path)
+    with db:
+        db.execute("INSERT INTO document_assets VALUES (?,?,?)", (doc["id"], image, png))
+        db.execute("UPDATE documents SET markdown=? WHERE id=?", (body, doc["id"]))
+        db.execute("INSERT INTO document_prototype_files VALUES (?,?,?)", (doc["id"], "assets/site.enghtml", b"<p>demo</p>"))
+    db.close()
+    listing = invoke(app, "list_document_files", read)["files"]
+    assert {f["name"] for f in listing} == {"验收.md", image, "site.html"}
+    assert all("path" not in f for f in listing)
+    snapshot = invoke(app, "read_document_file", dict(read, fileId="markdown"))
+    assert snapshot["mimeType"] == "text/markdown"
+    assert Path(snapshot["path"]).read_text(encoding="utf-8") == body
+    assert (Path(snapshot["directory"]) / asset).read_bytes() == png
+    photo = invoke(peer, "read_document_file", dict(read, fileId="image:"+image))
+    assert photo["mimeType"] == "image/png" and Path(photo["path"]).read_bytes() == png
+    html = invoke(peer, "read_document_file", dict(read, fileId="prototype:assets/site.enghtml"))
+    assert Path(html["path"]).name == "site.html" and Path(html["path"]).read_bytes() == b"<p>demo</p>"
+    invoke(peer, "read_document_file", dict(read, fileId="markdown", project=projects[1]["code"]), True)
+    invoke(peer, "read_document_file", dict(read, fileId="markdown", kind="ME"), True)
+    invoke(peer, "read_document_file", dict(read, fileId="../../private"), True)
+    assert invoke(peer, "read_document", read)["markdown"] == body
     del create["iteration"]
     assert invoke(peer, "create_document", dict(create, kind="ME"))["code"].startswith("ME")
     project = scope["project"]
@@ -193,6 +235,78 @@ with ExitStack() as stack:
     req = state["target"]
     task = state["requirements"][0]["task"]["code"]
     assert task.startswith("TA") and req.startswith("RE")
+    # Valid minimal OOXML packages, with standard MIME types and unchanged bytes.
+    def office_package(kind):
+        word = kind == "word"
+        main = "word/document.xml" if word else "xl/workbook.xml"
+        mime = ("wordprocessingml.document" if word else "spreadsheetml.sheet")
+        types = "application/vnd.openxmlformats-officedocument."
+        ns = "http://schemas.openxmlformats.org/"
+        members = {
+            "[Content_Types].xml": f'<Types xmlns="{ns}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/{main}" ContentType="{types}{mime}.main+xml"/>' + ("" if word else f'<Override PartName="/xl/worksheets/sheet1.xml" ContentType="{types}spreadsheetml.worksheet+xml"/>') + "</Types>",
+            "_rels/.rels": f'<Relationships xmlns="{ns}package/2006/relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/officeDocument" Target="{main}"/></Relationships>',
+        }
+        if word:
+            members[main] = f'<w:document xmlns:w="{ns}wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Original data</w:t></w:r></w:p></w:body></w:document>'
+        else:
+            members[main] = f'<workbook xmlns="{ns}spreadsheetml/2006/main" xmlns:r="{ns}officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>'
+            members["xl/_rels/workbook.xml.rels"] = f'<Relationships xmlns="{ns}package/2006/relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'
+            members["xl/worksheets/sheet1.xml"] = f'<worksheet xmlns="{ns}spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>42</v></c></row></sheetData></worksheet>'
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as z:
+            for name, content in members.items():
+                z.writestr(name, content)
+        return buffer.getvalue()
+    def pdf_fixture():
+        contents = b"%PDF-1.4\n"
+        offsets = []
+        objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> >>",
+        ]
+        for i, obj in enumerate(objects, 1):
+            offsets.append(len(contents))
+            contents += f"{i} 0 obj\n".encode() + obj + b"\nendobj\n"
+        xref = len(contents)
+        contents += b"xref\n0 4\n0000000000 65535 f \n" + b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+        return contents + f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    fixtures = [
+        ("pdf", "报告.engpdf", "报告.pdf", "application/pdf", pdf_fixture()),
+        ("word", "报告.engdocx", "报告.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", office_package("word")),
+        ("excel", "数据.engxlsx", "数据.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", office_package("excel")),
+        ("png", "图像.engpng", "图像.png", "image/png", png),
+        ("text", "notes.ENGTXT", "notes.txt", "text/plain", "原始内容".encode()),
+        ("zip", "archive.tar.enggz", "archive.tar.gz", "application/gzip", b"fixture"),
+        ("custom", "模型.engcustom42", "模型.custom42", "application/octet-stream", bytes(range(256))),
+        ("legacy", "legacy.PDF", "legacy.PDF", "application/pdf", b"%PDF-1.4"),
+        ("bare", "README", "README", "application/octet-stream", b"README"),
+    ]
+    db = sqlite3.connect(db_path)
+    with db:
+        req_id = db.execute("SELECT entity FROM business_numbers WHERE code=?", (req,)).fetchone()[0]
+        task_id = db.execute("SELECT entity FROM business_numbers WHERE code=?", (task,)).fetchone()[0]
+        for fid, raw, _, _, payload in fixtures:
+            db.execute("INSERT INTO files(id,owner,name,data) VALUES(?,?,?,?)", (fid, req_id, raw, payload))
+        db.execute("INSERT INTO files(id,owner,name,data) VALUES(?,?,?,?)", ("task-file", task_id, "task.engtxt", b"task"))
+    db.close()
+    listing = invoke(app, "list_record_files", dict(work, record=req))["files"]
+    assert {f["name"] for f in listing} == {f[2] for f in fixtures}
+    for i, (fid, raw, standard, mime, payload) in enumerate(fixtures):
+        client = app if i % 2 == 0 else peer
+        copy = invoke(client, "read_record_file", dict(work, record=req, fileId=fid))
+        path = Path(copy["path"])
+        assert path.name == standard and path.read_bytes() == payload, copy
+        assert copy["mimeType"] == mime and copy["size"] == len(payload)
+        assert copy["sha256"] == hashlib.sha256(payload).hexdigest()
+        assert copy["uri"].startswith("file:") and copy["delivery"] == "local-file"
+    assert Path(invoke(peer, "read_record_file", dict(work, record=task, fileId="task-file"))["path"]).read_bytes() == b"task"
+    invoke(peer, "read_record_file", dict(work, record=task, fileId="pdf"), True)
+    invoke(peer, "read_record_file", dict(project=projects[1]["code"], record=req, fileId="pdf"), True)
+    db = sqlite3.connect(db_path)
+    assert set(db.execute("SELECT name,data FROM files WHERE owner=?", (req_id,))) == {(f[1], f[4]) for f in fixtures}
+    db.close()
+    print("MCP standard file formats, original bytes, Markdown images and scope isolation passed", flush=True)
     detail = invoke(peer, "read_requirement", dict(work, requirement=req))
     assert "&lt;批量&gt;" in detail["description"] and "重复提交" in detail["description"]
     invoke(peer, "read_requirement", dict(project=projects[1]["code"], requirement=req), True)
@@ -215,4 +329,23 @@ with ExitStack() as stack:
     assert state["iterations"]["V3"]["remaining"] == []
     assert state["iterations"]["V3"]["code"].startswith("IT")
     assert invoke(app, "delivery_report", work)["requirements"] == state["requirements"]
+    # Maximum allowed payload, rejected oversized payload and cleanup on exit.
+    db = sqlite3.connect(db_path)
+    with db:
+        db.execute("INSERT INTO files(id,owner,name,data) VALUES(?,?,?,zeroblob(?))",
+                   ("max-file", req_id, "large.engbin", 32*1024*1024))
+        db.execute("INSERT INTO files(id,owner,name,data) VALUES(?,?,?,zeroblob(?))",
+                   ("too-large", req_id, "too-large.engbin", 32*1024*1024+1))
+    db.close()
+    t = time.perf_counter()
+    large = invoke(peer, "read_record_file", dict(work, record=req, fileId="max-file"))
+    elapsed = time.perf_counter() - t
+    large_path = Path(large["path"])
+    assert large_path.stat().st_size == 32*1024*1024 and large_path.suffix == ".bin"
+    assert large["sha256"] == hashlib.sha256(bytes(32*1024*1024)).hexdigest()
+    invoke(peer, "read_record_file", dict(work, record=req, fileId="too-large"), True)
+    print(f"MCP 32 MiB local export: {elapsed:.3f}s; oversized file rejected", flush=True)
     print("Codex and stdio interop passed, including delivery workflow")
+# Direct stdio process exits normally, removing its exported snapshots.
+assert not large_path.exists()
+assert not Path(photo["path"]).exists()

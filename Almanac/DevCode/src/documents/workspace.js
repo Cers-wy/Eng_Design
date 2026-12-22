@@ -4,13 +4,14 @@ import { skeleton } from '../core/skeleton.js';
 import { markdownTarget } from './links.js';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { native, call, chooseFiles, fileName } from '../core/api.js';
+import { extension, standardName } from '../core/file-formats.js';
 import { button, dialogButton, esc, field, icon, openModal, problemText, say, select } from '../core/ui.js';
 import { embeddedImage, imageDestination, imageFolder, imageReferences, imageType, markdownWithImage, recoverPastedMarkdown } from './markdown.js';
 import { createIsolatedEditor } from './isolated-editor.js';
 import { createLiveMarkdownEditor } from './ir-editor.js';
-import meetingTemplate from '../../../templates/会议纪要模版.md?raw';
-import { today } from '../core/ui.js';
-import { iterationDocumentId, iterationDocuments } from '../work/iteration-model.js';
+import { documentImageUploads } from './image-uploads.js';
+import { rawImage, rewriteImageLinks } from './image-reference.js';
+import { iterationDocumentId } from '../work/iteration-model.js';
 import { groupFields, prototypeUrl } from '../prototype-utils.js';
 import './workspace.css';
 import './reading.css';
@@ -34,7 +35,7 @@ function dataUrl(data, mime) {
 }
 
 function imageExtension(file) {
-  const fromName = file.name?.split('.').at(-1)?.toLowerCase();
+  const fromName = extension(file.name);
   if (fromName && ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif'].includes(fromName)) {
     return fromName;
   }
@@ -64,15 +65,14 @@ export function documentsWorkspace(store, links = {}) {
     <div class="document-context-menu" popover="manual" role="menu" aria-label="文档右键菜单">
       <button type="button" role="menuitem" data-document-command="rename" tabindex="-1">${icon('edit')}重命名</button>
       <button type="button" role="menuitem" data-document-command="folder" tabindex="-1">${icon('folder-open')}在文件夹中打开</button>
-      <button type="button" role="menuitem" data-document-command="convert" tabindex="-1">${icon('doc-gg-git-fork')}<span></span></button>
+      <button type="button" role="menuitem" data-document-command="move" tabindex="-1">${icon('doc-gg-git-fork')}移动到项目</button>
       <button type="button" role="menuitem" data-document-command="delete" tabindex="-1">${icon('trash')}删除</button>
     </div>
   </aside>
   <button type="button" class="document-library-toggle" data-action="doc-toggle-library" aria-controls="document-library" aria-expanded="true" aria-label="收起文档列表" data-tooltip="收起文档列表">${icon('chevron-left')}</button>
   <section class="document-detail" aria-label="文档内容">
     <div class="document-start" hidden><p>还没有打开文档</p>
-      ${control('new', '新建 PRD', 'plus', true)}
-      ${control('meeting', '新建会议纪要', 'calendar', true)}
+      ${control('new', '新建文档', 'plus', true)}
       ${control('import', '导入 Markdown', 'folder-open', true)}</div>
     <div class="document-panes">
       <div class="document-main">
@@ -105,15 +105,17 @@ export function documentsWorkspace(store, links = {}) {
   titleContext.className = 'document-title-context';
   titleContext.innerHTML = `
     <div class="document-library-actions" role="group" aria-label="文档列表操作">
-      ${control('new', '新建 PRD', 'add')}${control('meeting', '新建会议纪要', 'calendar')}${control('import', '导入 Markdown', 'folder-open')}
+      ${control('new', '新建文档', 'add')}${control('import', '导入 Markdown', 'folder-open')}
     </div>
     <div class="document-identity" hidden>
 
       <span class="document-filename" data-document-name></span>
+      <span class="document-upload-indicator" role="img" hidden></span>
       <span class="document-state" role="status"></span>
     </div>`;
   const identity = titleContext.querySelector('.document-identity');
   const fileState = identity.querySelector('.document-state');
+  const uploadIndicator = identity.querySelector('.document-upload-indicator');
 
   const titleTools = document.createElement('div');
   titleTools.className = 'document-title-tools';
@@ -125,6 +127,7 @@ export function documentsWorkspace(store, links = {}) {
     ${control('group', '文档归属', 'doc-gg-git-fork')}
     ${control('prototype', '关联原型', 'doc-gg-link')}
     ${control('iteration', '定位所属迭代', 'doc-gg-arrow-top-right')}
+    ${control('save', '保存文档', 'doc-ant-save')}
     ${control('exit', '关闭当前文档', 'doc-gg-close')}`;
 
   const find = selector => root.querySelector(selector);
@@ -148,6 +151,7 @@ export function documentsWorkspace(store, links = {}) {
   let insertContext;
   let libraryCollapsed = false;
   let entries = [];
+  let projectCatalog = new Map();
   const collapsedGroups = new Set();
   let draft;
   let editorHost;
@@ -171,6 +175,54 @@ export function documentsWorkspace(store, links = {}) {
   let position = 0;
   const urls = new Map();
   const revocableUrls = new Set();
+  const uploads = documentImageUploads(() => draft, async (record, asset, local, remote) => {
+    if (record !== draft) return;
+    if (root.isConnected) {
+      // Canonicalize the parent draft immediately without resetting editor undo.
+      replaceText(record.markdown);
+      editorHost?.linkImage(local, remote);
+      if (saving) await saving;
+      if (record !== draft) return;
+      if (dirty() && root.isConnected) await save();
+      if (record !== draft) return;
+    }
+    if (!root.isConnected) {
+      // Navigation already saved the draft. Reconcile its retained metadata
+      // with the SQLite update so remounting cannot restore the local link.
+      await call('finalize_document_image', { id: record.id, name: asset });
+      const links = new Map([[local, remote]]);
+      record.markdown = rewriteImageLinks(record.markdown, links);
+      if (record.saved) record.saved.markdown = rewriteImageLinks(record.saved.markdown, links);
+      record.images.delete(asset);
+      record.pending.delete(asset);
+      if (record === draft && root.isConnected) {
+        editorHost?.linkImage(local, remote);
+        releaseImage(asset);
+        paintSaveState();
+      }
+      return;
+    }
+    if (record.saved?.markdown.includes(local)) throw Error('图片链接尚未保存');
+    // Idempotent: also clears a successful image removed during the upload.
+    await call('finalize_document_image', { id: record.id, name: asset });
+    record.images.delete(asset);
+    record.pending.delete(asset);
+    if (record === draft && root.isConnected) releaseImage(asset);
+  }, paintUploads);
+  // The document workspace is retained for the lifetime of the application;
+  // recover queued uploads even when another module is currently visible.
+  window.addEventListener('online', uploads.retryOnline);
+
+  function paintUploads() {
+    const state = uploads.status(draft);
+    const label = { uploading: '图片正在上传', complete: '图片已上传', retry: '图片待重试，自动重试或保存时继续' }[state];
+    uploadIndicator.hidden = !state;
+    if (state) {
+      uploadIndicator.dataset.state = state;
+      uploadIndicator.title = label;
+      uploadIndicator.setAttribute('aria-label', label);
+    }
+  }
 
   function alignTitleToDetail() {
     if (!titleContext.isConnected || !root.isConnected) return;
@@ -192,8 +244,12 @@ export function documentsWorkspace(store, links = {}) {
   const imageSource = (record, src, transfer = false) => {
     if (embeddedImage(src)) return Promise.resolve(src);
     const prefix = imageFolder(record.id) + '/';
-    if (!src?.startsWith(prefix)) return Promise.resolve(null);
-    const assetName = src.slice(prefix.length);
+    const assetName = src?.startsWith(prefix) ? src.slice(prefix.length) : null;
+    // Once published, resolve the actual remote address rather than the
+    // former local attachment. The isolated view loads raw URLs directly.
+    if (!assetName) return Promise.resolve(!transfer && rawImage(src) ? src : null);
+    const published = record.uploads.get(assetName);
+    if (published) return Promise.resolve(transfer ? null : published);
     if (!record.images.has(assetName) && !record.pending.has(assetName)) return Promise.resolve(null);
     const read = () => record.pending.get(assetName) ?? call('document_image', { id: record.id, name: assetName }).then(bytes);
     // The isolated editor caches its own URLs. Do not retain a second copy here.
@@ -214,6 +270,14 @@ export function documentsWorkspace(store, links = {}) {
     }
     return urls.get(assetName);
   };
+
+  function releaseImage(asset) {
+    const pending = urls.get(asset);
+    urls.delete(asset);
+    pending?.then(url => {
+      if (url && revocableUrls.delete(url)) URL.revokeObjectURL(url);
+    });
+  }
 
   function releaseImages() {
     imageGeneration++;
@@ -253,25 +317,35 @@ export function documentsWorkspace(store, links = {}) {
 
   function replaceText(text, nextPosition) {
     if (!draft) return;
+    if (draft.uploads.size) {
+      const published = new Map([...draft.uploads].filter(([, url]) => url)
+        .map(([asset, url]) => [imageRef(draft.id, asset), url]));
+      text = rewriteImageLinks(text, published);
+    }
     const changed = draft.markdown !== text;
     draft.markdown = text;
     if (nextPosition !== undefined) position = nextPosition;
-    if (changed) paintSaveState();
+    if (changed) {
+      paintSaveState();
+      if (draft.uploads.size) paintUploads();
+    }
   }
 
   async function uploadEditorImage(file) {
     const record = draft;
     if (!record || !file) return '';
     const generation = imageGeneration;
-    const data = new Uint8Array(await file.arrayBuffer());
-    if (record !== draft || generation !== imageGeneration || !root.isConnected) return '';
-    if (data.length > 32 * 1024 * 1024) {
-      status('图片超过 32MB，无法插入', true);
+    const pendingBytes = [...record.pending.values()].reduce((sum, data) => sum + data.byteLength, 0);
+    if (file.size > 32 * 1024 * 1024 || pendingBytes + file.size > 48 * 1024 * 1024) {
+      status('图片超过本次保存容量，请先保存已有图片', true);
       return '';
     }
+    const data = new Uint8Array(await file.arrayBuffer());
+    if (record !== draft || generation !== imageGeneration || !root.isConnected) return '';
     const asset = crypto.randomUUID() + '.' + imageExtension(file);
     const src = imageRef(record.id, asset);
     record.pending.set(asset, data);
+    record.uploads.set(asset, null);
     status('已插入图片');
     return src;
   }
@@ -280,17 +354,18 @@ export function documentsWorkspace(store, links = {}) {
     if (!draft || busy) return;
     const { url, name, anchor } = markdownTarget(href);
     if (url) return call('open_external_url', { url });
-    if (!name || name === draft.name) return editorHost.jump(anchor);
-    if (/\.html?$/i.test(name)) {
-      if (draft.meeting || !draft.prototype || fileName(draft.prototype) !== name) throw new Error('请先关联此 HTML 原型');
+    if (!name || standardName(name).normalize() === standardName(draft.name).normalize()) return editorHost.jump(anchor);
+    if (['html', 'htm'].includes(extension(name))) {
+      if (!draft.prototype || standardName(fileName(draft.prototype)) !== standardName(name)) throw new Error('请先关联此 HTML 原型');
       if (!prototypeOpen) await openPrototype();
       return;
     }
-    if (!/\.(md|markdown)$/i.test(name)) throw new Error('不支持此文件类型');
+    if (!['md', 'markdown'].includes(extension(name))) throw new Error('不支持此文件类型');
     const source = draft;
     await completeList();
     if (source !== draft || !root.isConnected) return;
-    const matches = entries.filter(item => item.name.normalize() === name.normalize());
+    const exact = entries.filter(item => item.name.normalize() === name.normalize());
+    const matches = exact.length ? exact : entries.filter(item => standardName(item.name).normalize() === standardName(name).normalize());
     if (!matches.length) throw new Error('请先将「' + name + '」导入文档库');
     if (matches.length > 1) throw new Error('存在同名文档，请从文档库选择');
     await openDocument(matches[0].id, anchor);
@@ -431,7 +506,7 @@ export function documentsWorkspace(store, links = {}) {
     const { signal } = controller;
     context = { entry, controller, origin: row };
     contextItems[1].disabled = !entries.some(item => item.id === id);
-    contextItems[2].querySelector('span').textContent = entry.meeting ? '转为 PRD' : '转为会议纪要';
+    contextItems[2].disabled = !entries.some(item => item.id === id);
     contextMenu.showPopover();
     const { width, height } = contextMenu.getBoundingClientRect();
     contextMenu.style.left = Math.max(8, Math.min(point.x, document.documentElement.clientWidth - width - 8)) + 'px';
@@ -503,12 +578,11 @@ export function documentsWorkspace(store, links = {}) {
     name.title = fileTitle;
     const group = draft?.group;
     action('iteration').hidden = !group?.iteration || !links.findIteration?.(group.project, group.iteration);
-    action('prototype').hidden = Boolean(draft?.meeting);
-    action('group').hidden = Boolean(draft?.meeting);
     action('group').dataset.tooltip = group?.project
       ? '文档归属 · ' + projectName(group.project) + ' / ' + (group.iteration || '未分配迭代')
-      : '文档归属 · 未分组';
+      : '文档归属 · 未分类';
     paintSaveState();
+    paintUploads();
     action('capture').disabled = busy || !frameReady || reading;
     action('unlink').hidden = !draft?.prototype;
     prototypePane.hidden = !current || !prototypeOpen;
@@ -517,82 +591,79 @@ export function documentsWorkspace(store, links = {}) {
   }
 
   function projectName(id) {
-    if (!id) return '未分组';
-    const project = store.get(id);
-    return project?.kind === 'project' ? project.fields.title : '项目已移除';
+    if (!id) return '未分类';
+    return projectCatalog.get(id)?.title ?? '项目已移除';
   }
 
-  const row = entry => `<button type="button" class="document-row" data-depth="1" aria-haspopup="menu" data-document-id="${esc(entry.id)}"
-    ${entry.id === draft?.id ? 'aria-current="true"' : ''} title="${esc([entry.code,entry.name].filter(Boolean).join(' · '))}"><span class="document-row-label">${esc(entry.name)}</span></button>`;
+  const row = entry => `<button type="button" class="document-row" aria-haspopup="menu" data-document-id="${esc(entry.id)}"
+    ${entry.id === draft?.id ? 'aria-current="true"' : ''} title="${esc(entry.name)}">${icon('document-book')}<span class="document-row-label">${esc(entry.name)}</span></button>`;
 
-  function expand(meeting = draft?.meeting) {
-    collapsedGroups.delete(meeting ? 'meeting' : 'prd');
+  function expand(project = draft?.group?.project) {
+    collapsedGroups.delete(project || '');
   }
 
   function paintList() {
     closeContext();
+    const folders = new Map([...projectCatalog].map(([id, fields]) =>
+      [id, { title: fields.title, enabled: fields.enabled !== false, items: [] }]));
+    const unfiled = { title: '未分类', enabled: true, items: [] };
     const listed = entries.map(item => item.id === draft?.id ? { ...item, ...draft } : item);
     if (draft && !entries.some(item => item.id === draft.id)) listed.unshift(draft);
-    function tree(meeting) {
-      const key = meeting ? 'meeting' : 'prd';
-      const label = meeting ? '会议纪要' : 'PRD';
-      const items = listed.filter(entry => Boolean(entry.meeting) === meeting);
-      items.sort((a,b) => nameOrder.compare(a.name,b.name) * (meeting ? -1 : 1));
-      return `<details class="document-group" data-depth="0" data-group-key="${key}" ${collapsedGroups.has(key) ? '' : 'open'}>
-        <summary><span class="document-group-label">${label}</span><span class="document-group-count">${items.length}</span></summary>
+    for (const entry of listed) {
+      const project = entry.group?.project;
+      (folders.get(project) ?? unfiled).items.push(entry);
+    }
+    const sorted = [...folders].sort((a,b) => nameOrder.compare(a[1].title, b[1].title));
+    function tree(key, { title, enabled, items }) {
+      items.sort((a,b) => nameOrder.compare(a.name,b.name));
+      return `<details class="document-group" data-group-key="${esc(key)}" ${enabled ? `data-project-target="${esc(key)}"` : ''}
+        ${collapsedGroups.has(key) ? '' : 'open'}>
+        <summary title="${esc(title)}">${icon(key ? 'folder-open' : 'document-book')}<span class="document-group-label">${esc(title)}</span></summary>
         <div class="document-group-items">${items.map(row).join('')}</div></details>`;
     }
-    list.innerHTML = tree(false) + tree(true) + (entries.length < listTotal
-      ? '<button class="link-button" data-action="doc-more">加载更多文档（' + entries.length + ' / ' + listTotal + '）</button>' : '');
+    list.innerHTML = sorted.map(([key, folder]) => tree(key, folder)).join('') + tree('', unfiled) + (entries.length < listTotal
+      ? '<button class="link-button document-more" data-action="doc-more">加载更多文档（' + entries.length + ' / ' + listTotal + '）</button>' : '');
   }
 
-  const cancelGroupDrag = connectGroupDrag(list, (id, project, meeting) => {
-    report(moveDocument(id, project, meeting).catch(error => say(problemText(error))));
-  });
+  const cancelGroupDrag = connectGroupDrag(list, (id, project) => report(moveDocument(id, project)));
 
-  async function moveDocument(id, project, meeting) {
+  async function moveDocument(id, project) {
     if (!await allowChange()) return;
     const entry = entries.find(item => item.id === id);
-    if (!entry) return;
-    // Dropping on a section changes type only. An explicit empty folder means ungrouped.
-    if (project === undefined) project = entry.group?.project ?? null;
-    const converting = Boolean(entry.meeting) !== meeting;
-    if (!converting && entry.group?.project === project) return;
-    if (!converting && entry.group?.iteration) throw new Error('文档已关联迭代，请先在文档归属中调整迭代');
+    if (!entry || entry.group?.project === project) return;
     await run(async () => {
-      const active = draft?.id === id;
-      const original = active ? draft.saved : await call('read_document', { id });
-      if (!sameGroup(original.group, entry.group) || Boolean(original.meeting) !== Boolean(entry.meeting)) {
-        throw new Error('文档归属已变化，请刷新后重试');
+      const group = await call('move_document_project', { id, from: entry.group?.project ?? null, project });
+      Object.assign(entry, { group, folder: null });
+      if (draft?.id === id) {
+        Object.assign(draft, { group, folder: null, saved: { ...draft.saved, group } });
       }
-      const group = { project, iteration: null };
-      await call('save_document', { draft: { id, name: original.name, markdown: original.markdown,
-        original, images: [], group, meeting, prototypeToken: null } });
-      const folder = entries.find(item => item.group?.project === project)?.folder;
-      Object.assign(entry, {group, meeting, folder});
-      if (active) {
-        if (meeting) {
-          releasePrototype();
-          prototypeOpen = false;
-        }
-        Object.assign(draft, {group, meeting, folder, saved: { ...original, group, meeting }});
-      }
-      expand(meeting);
+      expand(project);
       paintList();
       focusDocument(id);
-      if (converting) {
-        say(meeting ? (original.group?.iteration ? '已转为会议纪要，已解除迭代关联' : '已转为会议纪要') : '已转为 PRD');
-        listLoaded = false;
-        await loadList();
-      }
+    });
+  }
+
+  function chooseProject(title, origin, project, onSelect) {
+    const options = [...projectCatalog].filter(([,fields]) => fields.enabled !== false)
+      .sort((a,b) => nameOrder.compare(a[1].title,b[1].title));
+    if (!options.length && !project) return onSelect(null);
+    openModal(title, select('项目', 'project', project ?? '', [['', '未分类'], ...options.map(([id,fields]) => [id, fields.title])]), {
+      origin, compact: true, closeLabel: '取消', actions: dialogButton('submit-modal', '确认', { primary: true }),
+      async onSubmit(form, close) {
+        const selected = form.elements.project.value || null;
+        close(false);
+        await onSelect(selected);
+      },
     });
   }
 
   async function editGroup(origin) {
     const record = draft;
-    await completeList();
+    const groups = await call('document_iteration_choices');
     if (draft !== record || !root.isConnected) return;
-    const group = groupFields(store, entries, record.group);
+    const catalog = [...projectCatalog].filter(([id,fields]) => fields.enabled || id === record.group.project)
+      .map(([id,fields]) => [id, fields.title]);
+    const group = groupFields(store, groups.map(group => ({ group })), record.group, catalog);
     openModal('文档归属', group.html, {
       origin, compact: true, closeLabel: '取消',
       actions: dialogButton('submit-modal', '确认', { primary: true }),
@@ -623,6 +694,7 @@ export function documentsWorkspace(store, links = {}) {
       () => listLoad === request, offset + count, offset).then(batch => {
       if (listLoad !== request) return;
       listTotal = batch.total;
+      if (batch.projects) projectCatalog = new Map(batch.projects.map(([id,title,enabled]) => [id, {title,enabled}]));
       entries = append ? entries.concat(batch.records) : batch.records;
       listLoaded = true;
       paintList();
@@ -657,6 +729,7 @@ export function documentsWorkspace(store, links = {}) {
     } else paintList();
     paintControls();
     syncEditorFromDraft(anchor);
+    uploads.start();
     if (recovered !== undefined) status('已恢复粘贴的 Markdown 排版，保存后会更新文档。');
   }
 
@@ -667,18 +740,19 @@ export function documentsWorkspace(store, links = {}) {
     autoSaveTimer = setTimeout(() => {
       autoSaveTimer = undefined;
       if (dirty() && !busy) {
-        void save().catch(() => {});
+        void save(true).catch(() => {});
       }
-    }, 800);
+    }, [...draft.pending.keys()].some(name => draft.uploads.has(name) && draft.markdown.includes(imageRef(draft.id, name))) ? 0 : 800);
   }
 
-  function save() {
+  function save(retryImages = false) {
     clearTimeout(autoSaveTimer);
     autoSaveTimer = undefined;
     if (saving) return saving;
     saving = persistDraft().then(() => {
       saving = undefined;
       paintSaveState();
+      uploads.start(retryImages);
     }, error => {
       saving = undefined;
       paintSaveState({ schedule: false });
@@ -695,14 +769,16 @@ export function documentsWorkspace(store, links = {}) {
     const nameAtSave = record.name;
     const title = nameAtSave.trim();
     if (!title) throw new Error('请输入文档文件名');
-    const pending = [...record.pending];
-    const images = await Promise.all(pending.map(async ([assetName, data]) => ({
-      name: assetName, data: (await dataUrl(data, imageType(assetName))).split(',')[1],
-    })));
+    const pending = [...record.pending].filter(([assetName]) => markdown.includes(imageRef(record.id, assetName)));
+    const images = [];
+    for (const [assetName, data] of pending) {
+      images.push({
+        name: assetName, data: data.toBase64?.() ?? (await dataUrl(data, imageType(assetName))).split(',')[1],
+        upload: record.uploads.has(assetName),
+      });
+    }
     const savedTitle = await call('save_document', { draft: { id: record.id, name: title, markdown,
-      meetingDay: record.autoName ? today() : null,
       images, group, meeting: Boolean(record.meeting), original: saved ?? null, prototypeToken } });
-    record.autoName = false;
     if (record.name === nameAtSave && nameAtSave !== savedTitle) {
       record.name = savedTitle;
       name.textContent = name.title = savedTitle;
@@ -748,7 +824,7 @@ export function documentsWorkspace(store, links = {}) {
     status();
   }
 
-  async function allowChange() {
+  async function allowChange(retryImages = false) {
     if (busy) return false;
     const record = draft;
     try {
@@ -757,8 +833,14 @@ export function documentsWorkspace(store, links = {}) {
         clearTimeout(autoSaveTimer);
         autoSaveTimer = undefined;
         if (saving) await saving;
-        else if (dirty()) await save();
-        else return true;
+        else if (dirty()) {
+          await save(retryImages);
+          retryImages = false;
+        }
+        else {
+          if (retryImages) uploads.start(true);
+          return true;
+        }
       }
     } catch {
       return false;
@@ -812,48 +894,11 @@ export function documentsWorkspace(store, links = {}) {
           if (entries.some(item => item.id === id)) listTotal--;
           entries = entries.filter(item => item.id !== id);
           if (draft?.id === id) clearDraft();
+          uploads.forget(id);
           paintList();
           close(false);
           focusDocument(id);
           status('文档已删除');
-        });
-      },
-    });
-  }
-
-  async function convertDocument(entry, origin) {
-    if (draft?.id !== entry.id) await openDocument(entry.id);
-    if (draft?.id !== entry.id || !await allowChange()) return;
-    const record = draft;
-    const meeting = !record.meeting;
-    if (!meeting) await completeList();
-    if (draft !== record || !root.isConnected) return;
-    const group = groupFields(store, entries);
-    const warning = record.prototype ? '同时移除本文档保存的关联原型副本，原型库中的文件不受影响。' : '';
-    openModal(meeting ? '转为会议纪要' : '转为 PRD',
-      meeting ? '<p>保留文档名称和正文，解除项目与迭代归属。' + warning + '</p>' : group.html, {
-      origin, compact: true, closeLabel: '取消', onChange: group.onChange,
-      actions: dialogButton('submit-modal', '确认转换', { primary: true }),
-      async onSubmit(form, close) {
-        if (record !== draft || !await allowChange()) return;
-        const target = meeting ? emptyGroup : group.read(form);
-        await run(async () => {
-          await call('save_document', { draft: { id: record.id, name: record.name, markdown: record.markdown,
-            original: record.saved, images: [], group: target, meeting, prototypeToken: meeting ? '' : null } });
-          if (meeting) {
-            releasePrototype();
-            prototypeOpen = false;
-            record.prototype = null;
-          }
-          record.meeting = meeting;
-          record.group = target;
-          record.folder = entries.find(item => item.group?.project === target.project)?.folder;
-          record.saved = { ...record.saved, group: target, meeting, prototype: record.prototype };
-          entries = entries.map(item => item.id === record.id ? { ...item, group: target, meeting, folder: record.folder } : item);
-          expand(meeting);
-          paintList();
-          close();
-          focusDocument(record.id);
         });
       },
     });
@@ -866,11 +911,13 @@ export function documentsWorkspace(store, links = {}) {
     const { entry, origin } = context;
     closeContext(true);
     if (item.dataset.documentCommand === 'rename') renameDocument(entry, origin);
-    else if (item.dataset.documentCommand === 'convert') report(convertDocument(entry, origin));
+    else if (item.dataset.documentCommand === 'move') {
+      report(Promise.resolve(chooseProject('移动到项目', origin, entry.group?.project, project => moveDocument(entry.id, project))));
+    }
     else if (item.dataset.documentCommand === 'delete') deleteDocument(entry, origin);
     else report(run(async () => {
       await call('open_document_folder', { id: entry.id });
-      status('已打开 Markdown 副本所在文件夹，副本内容以最近一次保存为准');
+      status('已打开标准 Markdown 副本；如有本地图片，请连同图片文件夹一起分享');
     }));
   });
 
@@ -887,7 +934,14 @@ export function documentsWorkspace(store, links = {}) {
       placeholder.after(loading);
     }
     try {
+      await uploads.finalizing(id)?.catch(() => {});
       stored = await call('read_document', { id });
+      const finalizing = uploads.finalizing(id);
+      if (finalizing) {
+        await finalizing.catch(() => {});
+        if (request !== openRequest) return;
+        stored = await call('read_document', { id });
+      }
     } catch (error) {
       if (request === openRequest) throw error;
       return;
@@ -900,34 +954,48 @@ export function documentsWorkspace(store, links = {}) {
     // Flush after the read so edits made while waiting are included.
     if (request !== openRequest || !await allowChange() || request !== openRequest || !root.isConnected) return;
     const group = stored.group ?? emptyGroup;
-    selectDraft({ id, ...stored, group, saved: { ...stored, group },
+    const uploaded = new Map(Object.entries(stored.uploads ?? {}));
+    const published = new Map([...uploaded].filter(([,url]) => url).map(([name,url]) => [imageRef(id, name), url]));
+    const markdown = rewriteImageLinks(stored.markdown, published);
+    selectDraft({ id, ...stored, markdown, group, saved: { ...stored, group },
+      uploads: uploaded,
+      uploadFailures: new Set([...uploaded].filter(([,url]) => !url).map(([name]) => name)),
       images: new Set(stored.images), pending: new Map(), prototypeToken: null }, { recover: true, anchor });
   }
 
   function fresh(file = '未命名.md', markdown = '') {
-    return { id: crypto.randomUUID(), name: file, markdown, group: emptyGroup, images: new Set(), pending: new Map(), prototypeToken: null };
+    return { id: crypto.randomUUID(), name: file, markdown, group: emptyGroup, images: new Set(), pending: new Map(),
+      uploads: new Map(), uploadFailures: new Set(), prototypeToken: null };
   }
 
   async function create() {
     if (!await allowChange()) return;
-    selectDraft(fresh());
-    editorHost?.focus();
+    await loadList();
+    if (!root.isConnected) return;
+    return chooseProject('新建文档', document.activeElement, draft?.group.project, project => {
+      const record = fresh();
+      record.group = { project, iteration: null };
+      selectDraft(record);
+      editorHost?.focus();
+    });
   }
 
   async function importDocument() {
     if (!await allowChange()) return;
+    await loadList();
     const [path] = await chooseFiles(['md', 'markdown'], false);
     if (!path) return;
-    await run(async () => {
+    return chooseProject('导入 Markdown', document.activeElement, draft?.group.project, project => run(async () => {
       const markdown = (await call('load_document_source', { path })).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-      const record = fresh(fileName(path), markdown);
+      const record = fresh(standardName(fileName(path)), markdown);
+      record.group = { project, iteration: null };
       let missing = 0;
       for (const src of imageReferences(markdown)) {
         const destination = imageDestination(src);
         if (!destination.test(record.markdown)) { missing++; continue; }
         try {
           const data = bytes(await call('load_document_image', { path, reference: src }));
-          const asset = crypto.randomUUID() + '.' + src.split('.').at(-1).toLowerCase();
+          const asset = crypto.randomUUID() + '.' + extension(src);
           record.pending.set(asset, data);
           record.markdown = record.markdown.replace(destination, (_match, prefix) => prefix + imageRef(record.id, asset));
         } catch { missing++; }
@@ -935,7 +1003,7 @@ export function documentsWorkspace(store, links = {}) {
       selectDraft(record);
       await save();
       if (missing) status(`已导入文档，${missing} 张本地图片保留原引用`);
-    });
+    }));
   }
 
   function releasePrototypeToken(token) {
@@ -1028,7 +1096,6 @@ export function documentsWorkspace(store, links = {}) {
   }
 
   async function openPrototype(origin) {
-    if (draft.meeting) return;
     if (!draft.prototype) return choosePrototype(origin);
     if (frame.hasAttribute('src')) prototypeOpen = !prototypeOpen;
     else await loadPrototype(draft);
@@ -1090,14 +1157,6 @@ export function documentsWorkspace(store, links = {}) {
   async function keyed(key, origin) {
     if (key === 'more') return loadList(true);
     openRequest++;
-    if (key === 'meeting') {
-      if (!await allowChange()) return;
-      const day = today();
-      selectDraft({ ...fresh('会议纪要.md', meetingTemplate.replace('2022-01-20', day)), meeting: true, autoName: true });
-      await save();
-      editorHost?.focus();
-      return;
-    }
     if (key === 'new') return create();
     if (key === 'import') return importDocument();
     if (key === 'exit') return exitDocument();
@@ -1108,7 +1167,6 @@ export function documentsWorkspace(store, links = {}) {
       requestAnimationFrame(alignTitleToDetail);
       return;
     }
-    if (draft?.meeting && ['group','prototype','bind','capture','unlink','iteration'].includes(key)) return;
     if (key === 'group') return editGroup(origin);
     if (key === 'iteration') {
       const group = draft?.group;
@@ -1126,7 +1184,7 @@ export function documentsWorkspace(store, links = {}) {
       return;
     }
     if (key === 'hide') { prototypeOpen = false; paintControls(); return; }
-    if (key === 'save') return allowChange();
+    if (key === 'save') return allowChange(true);
     if (key === 'capture') return run(capture).then(focus => focus?.());
     if (key === 'bind') return choosePrototype(origin);
     if (key === 'prototype') return openPrototype(origin);
@@ -1142,7 +1200,7 @@ export function documentsWorkspace(store, links = {}) {
 
   list.addEventListener('toggle', event => {
     const group = event.target;
-    if (!group.isConnected || !group.dataset.groupKey) return;
+    if (!group.isConnected || !group.hasAttribute('data-group-key')) return;
     if (group.open) collapsedGroups.delete(group.dataset.groupKey);
     else collapsedGroups.add(group.dataset.groupKey);
   }, true);
@@ -1171,7 +1229,7 @@ export function documentsWorkspace(store, links = {}) {
     if (!(event.metaKey || event.ctrlKey) || !draft || !root.isConnected) return;
     if (event.key.toLowerCase() === 's') {
       event.preventDefault();
-      report(allowChange());
+      report(allowChange(true));
     } else if (event.key === '/' || event.code === 'Slash') {
       event.preventDefault();
       if (!busy && !event.repeat) report(keyed(event.shiftKey ? 'preview' : 'mode'));
@@ -1192,14 +1250,11 @@ export function documentsWorkspace(store, links = {}) {
 
   return {
     async openIteration(item) {
-      await completeList();
-      if (!root.isConnected) return;
       const legacy = await iterationDocumentId(item.project, item.version);
+      const [matched, occupied] = await call('find_iteration_document', { project: item.project, version: item.version, legacy });
       if (!root.isConnected) return;
-      const candidates = iterationDocuments(entries, item, legacy);
-      // list_documents returns newest first, including the row ID tie-breaker.
-      if (candidates.length) return openDocument(candidates[0].id);
-      const id = entries.some(entry => entry.id === legacy) ? crypto.randomUUID() : legacy;
+      if (matched) return openDocument(matched);
+      const id = occupied ? crypto.randomUUID() : legacy;
       if (draft?.id === id) return;
       if (!await allowChange()) return;
       if (store.get(item.project)?.fields.enabled === false) throw new Error('该项目已停用，无法新建版本文档');
@@ -1254,6 +1309,7 @@ export function documentsWorkspace(store, links = {}) {
         if (!saving && !busy) draft?.pending.clear();
         if (listLoaded) restoreCount = Math.max(1, entries.length);
         entries = [];
+        projectCatalog.clear();
         listLoaded = false;
         listTotal = 0;
         list.replaceChildren();
@@ -1271,6 +1327,7 @@ export function documentsWorkspace(store, links = {}) {
       listLoaded = false;
       listLoad = undefined;
       entries = [];
+      projectCatalog.clear();
       listTotal = 0;
       paintList();
       paintControls();

@@ -378,6 +378,63 @@ fn cache_path(db: &Connection, root: &Path, id: &str) -> Result<PathBuf> {
     preview_folder(root, id, &code)
 }
 
+// The OS/browser opens runtime HTML by its standard extension. Keep the
+// archived path and payload untouched; create a standard entry in the same
+// runtime folder so relative references remain valid.
+fn browser_entry(db: &Connection, id: &str, entry: &str) -> Result<String> {
+    let standard = crate::file_formats::standard_name(entry);
+    if standard == entry {
+        return Ok(standard);
+    }
+    let occupied: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM prototype_files WHERE prototype=?1 AND path=?2 COLLATE NOCASE)",
+        params![id, standard], |row| row.get(0),
+    ).map_err(error)?;
+    if !occupied {
+        return Ok(standard);
+    }
+    let path = Path::new(&standard);
+    let suffix = path.extension().and_then(|item| item.to_str()).ok_or("原型入口无效")?;
+    let stem = path.file_stem().and_then(|item| item.to_str()).ok_or("原型入口无效")?;
+    for n in 1..=256 {
+        let name = path.with_file_name(format!("{stem} (EngDesign {n}).{suffix}"));
+        let name = name.to_str().ok_or("原型入口无效")?;
+        let occupied: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM prototype_files WHERE prototype=?1 AND path=?2 COLLATE NOCASE)",
+            params![id, name], |row| row.get(0),
+        ).map_err(error)?;
+        if !occupied { return Ok(name.to_owned()); }
+    }
+    Err("原型浏览器入口名称冲突".into())
+}
+
+fn ensure_browser_entry(folder: &Path, entry: &str, standard: &str) -> Result<PathBuf> {
+    let original = safe_path(folder, entry)?;
+    let target = safe_path(folder, standard)?;
+    let canonical = folder.canonicalize().map_err(error)?;
+    let real = original.canonicalize().map_err(error)?;
+    if !real.starts_with(&canonical) || !fs::symlink_metadata(&original).map_err(error)?.is_file() {
+        return Err("原型预览目录无效".into());
+    }
+    if original == target {
+        return Ok(target);
+    }
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_file() && target.canonicalize().map_err(error)?.starts_with(&canonical) => return Ok(target),
+        Ok(_) => return Err("原型浏览器入口路径冲突".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(error(e)),
+    }
+    let parent = target.parent().ok_or("原型入口无效")?;
+    if !parent.canonicalize().map_err(error)?.starts_with(&canonical) {
+        return Err("原型入口路径越界".into());
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(error)?;
+    std::io::copy(&mut fs::File::open(&original).map_err(error)?, temp.as_file_mut()).map_err(error)?;
+    temp.persist_noclobber(&target).map_err(error)?;
+    Ok(target)
+}
+
 fn materialize(db: &Connection, root: &Path, id: &str, entry: &str) -> Result<PathBuf> {
     fs::create_dir_all(root).map_err(error)?;
     if !fs::symlink_metadata(root)
@@ -388,14 +445,13 @@ fn materialize(db: &Connection, root: &Path, id: &str, entry: &str) -> Result<Pa
         return Err("原型预览目录无效".into());
     }
     let folder = cache_path(db, root, id)?;
-    let target = safe_path(&folder, entry)?;
+    let standard = browser_entry(db, id, entry)?;
+    let target = safe_path(&folder, &standard)?;
     if let Ok(metadata) = fs::symlink_metadata(&folder) {
-        if !metadata.file_type().is_dir()
-            || !fs::symlink_metadata(&target).is_ok_and(|file| file.file_type().is_file())
-        {
+        if !metadata.file_type().is_dir() {
             return Err("原型预览目录无效".into());
         }
-        return Ok(target);
+        return ensure_browser_entry(&folder, entry, &standard);
     }
     let staging = folder.with_extension("生成中");
     fs::create_dir(&staging).map_err(error)?;
@@ -418,9 +474,7 @@ fn materialize(db: &Connection, root: &Path, id: &str, entry: &str) -> Result<Pa
                 .write_all(bytes)
                 .map_err(error)?;
         }
-        if !safe_path(&staging, entry)?.is_file() {
-            return Err("找不到原型入口文件".into());
-        }
+        ensure_browser_entry(&staging, entry, &standard)?;
         fs::rename(&staging, &folder).map_err(error)
     })();
     if result.is_err() {
@@ -543,6 +597,32 @@ mod tests {
                 |r| r.get::<_, bool>(0)
             )
             .unwrap());
+    }
+
+    #[test]
+    fn managed_html_uses_standard_browser_entry_and_repairs_existing_cache() {
+        let db = Connection::open_in_memory().unwrap();
+        ensure_tables(&db).unwrap();
+        db.execute("INSERT INTO prototypes(id,name,entry) VALUES('p','原型','index.enghtml')", []).unwrap();
+        db.execute_batch("CREATE TABLE business_numbers(entity TEXT,prefix TEXT,code TEXT); INSERT INTO business_numbers VALUES('p','YX','YX2026120001');").unwrap();
+        let html = b"<link rel='stylesheet' href='style.css'>";
+        for (name, data) in [("index.enghtml",html.as_slice()),("style.css",b"body{}".as_slice())] {
+            db.execute("INSERT INTO prototype_files VALUES('p',?1,?2)", params![name,data]).unwrap();
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let target = materialize(&db,folder.path(),"p","index.enghtml").unwrap();
+        assert_eq!(target.extension().unwrap(),"html");
+        assert_eq!(fs::read(&target).unwrap(),html);
+        assert_eq!(fs::read(target.with_file_name("style.css")).unwrap(),b"body{}");
+        assert_eq!(fs::read(target.with_file_name("index.enghtml")).unwrap(),html);
+        // A previous version cached just the aliased entry.
+        fs::remove_file(&target).unwrap();
+        assert_eq!(materialize(&db,folder.path(),"p","index.enghtml").unwrap(),target);
+        assert_eq!(fs::read(&target).unwrap(),html);
+        // Never replace a user's existing browser cache.
+        fs::write(&target,b"user edit").unwrap();
+        assert_eq!(materialize(&db,folder.path(),"p","index.enghtml").unwrap(),target);
+        assert_eq!(fs::read(&target).unwrap(),b"user edit");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 /* Both modes scroll across the full pane, with the same measure and page margins. */
 .document-editor-host {
-  --md-ink: #e6e6e8;
-  --md-muted: #aeaeb5;
+  --md-ink: var(--text-bright);
+  --md-muted: var(--text-muted);
   --md-rule: rgb(255 255 255 / 13%);
   --md-chip: rgb(255 255 255 / 9%);
   --md-block: rgb(255 255 255 / 5%);
@@ -11,8 +11,6 @@
   container-type: inline-size;
 }
 .almanac-light .document-editor-host {
-  --md-ink: #242426;
-  --md-muted: #616168;
   --md-rule: rgb(0 0 0 / 12%);
   --md-chip: rgb(0 0 0 / 6%);
   --md-block: rgb(0 0 0 / 4%);
@@ -57,7 +55,7 @@
   & li :is(ul,ol,p) { margin: .28em 0; }
   & li:has(> input[type=checkbox]) { list-style: none; }
   & li input[type=checkbox] {
-    appearance: none; display: inline-grid; place-content: center; box-sizing: border-box;
+    appearance: none; display: inline-block; position: relative; box-sizing: border-box;
     width: 18px; height: 18px; border: 1.5px solid var(--md-muted); border-radius: 4px;
     margin: 0 6px 0 -25px; padding: 0; vertical-align: -3px; background: transparent;
     opacity: 1; cursor: pointer; box-shadow: none;
@@ -65,13 +63,29 @@
   & li input[type=checkbox]:disabled { cursor: default; }
   & li input[type=checkbox]:checked { background: var(--md-link); border-color: var(--md-link); }
   & li input[type=checkbox]:checked::after {
-    content: ""; width: 5px; height: 9px; border: solid var(--bg-surface); border-width: 0 2px 2px 0;
-    transform: translateY(-1px) rotate(45deg);
+    content: ""; position: absolute; inset: 50% auto auto 50%;
+    width: 5px; height: 9px; border: solid var(--bg-surface); border-width: 0 2px 2px 0;
+    transform: translate(-50%, calc(-50% - 1px)) rotate(45deg);
   }
   & li:has(> input:checked) { color: var(--md-muted); }
   & hr { display: block; height: 1px; margin: 1.65em 0; border: 0; background: var(--md-rule); }
   & blockquote { padding: 0 0 0 1em; border-left: 3px solid color-mix(in srgb, currentColor 38%, transparent); margin: 1em 0; color: var(--md-muted); }
   & blockquote > :last-child { margin-bottom: 0; }
+  & blockquote[data-md-alert] {
+    --md-alert: var(--md-link);
+    border-inline-start-color: var(--md-alert); color: var(--md-ink);
+    background: color-mix(in srgb, var(--md-alert) 8%, transparent);
+    padding: .6em .85em;
+  }
+  & blockquote[data-md-alert="tip"] { --md-alert: var(--accent-green); }
+  & blockquote[data-md-alert="important"] { --md-alert: var(--accent-indigo-bright); }
+  & blockquote[data-md-alert="warning"] { --md-alert: var(--accent-gold); }
+  & blockquote[data-md-alert="caution"] { --md-alert: var(--accent-rose); }
+  & blockquote:not([data-md-alert-editing]) [data-md-alert-marker] { font-size: 0; }
+  & blockquote:not([data-md-alert-editing]) [data-md-alert-marker]::before {
+    content: attr(data-md-alert-marker); display: block; font: 650 13px/1.5 var(--font);
+    color: var(--md-alert); margin-bottom: .25em;
+  }
   & :is(a,.vditor-ir__link) { cursor: pointer; color: var(--md-link); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb,currentColor 40%,transparent); }
   & img:not(.emoji) { max-width: 100%; height: auto; border-radius: 8px; }
   & :not(pre) > code:not(.hljs):not(.highlight-chroma) {
@@ -96,6 +110,14 @@
   & table :is(th,td):last-child { padding-right: 0; }
   & table th { text-wrap: balance; font-size: inherit; color: var(--text-bright); font-weight: 600; }
   & table tbody tr:last-child td { border-bottom: 0; }
+  & table [data-md-hard-break]:not(.vditor-ir__node--expand) { display: inline !important; }
+  & table [data-md-hard-break]:not(.vditor-ir__node--expand) > .vditor-ir__marker { display: none; }
+  & table [data-md-hard-break]:not(.vditor-ir__node--expand)::before { content: "\A"; white-space: pre; }
+  & [data-md-inline-style="mark"], & mark { background: color-mix(in srgb, var(--accent-gold) 32%, transparent); color: inherit; border-radius: 2px; }
+  & [data-md-inline-style="sub"], & sub { font-size: .78em; vertical-align: sub; }
+  & [data-md-inline-style="sup"], & sup { font-size: .78em; vertical-align: super; }
+  & [data-md-fold-start] summary { cursor: pointer; }
+  & [data-md-fold-hidden], & [data-md-fold-end]:not(.vditor-ir__node--expand) { display: none !important; }
   & :is(.language-mermaid, .document-mermaid-preview) > svg { width: 100%; height: auto; stroke: none; }
   & :is(.language-mermaid, .document-mermaid-preview) { display: flex; justify-content: center; overflow: auto; }
   & .document-mermaid { background: transparent; padding: 0; cursor: default; }

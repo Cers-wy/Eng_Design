@@ -1,8 +1,9 @@
+mod files;
 mod workflow;
 use crate::{documents, error, library, Result, Store};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
-use std::{io::BufRead, path::PathBuf};
+use std::{cell::RefCell, io::BufRead, path::PathBuf};
 
 #[derive(Clone)]
 struct Scope {
@@ -61,7 +62,9 @@ impl Scope {
                 tool["inputSchema"]["properties"]["iteration"] = json!({"type":"string","description":"仅用于 PRD，从 list_documents 返回的 iterations 中选择已有版本"});
             }
         }
-        json!({"tools":tools})
+        let mut result = json!({"tools":tools});
+        files::register(&mut result, false);
+        result
     }
 
     fn project_name(&self, db: &Connection) -> Result<String> {
@@ -111,8 +114,8 @@ impl Scope {
         let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(error)?;
         match name {
-            "list_documents" => return self.query(&db, None),
-            "read_document" => return self.query(&db, Some(field(a, "id")?)),
+            "list_documents" => return self.query(&db, None).map(public_documents),
+            "read_document" => return self.query(&db, Some(field(a, "id")?)).map(public_documents),
             "create_document" | "append_document" | "replace_text" if self.write => {}
             _ => return Err("未授权的操作".into()),
         }
@@ -149,7 +152,9 @@ impl Scope {
             (id, true)
         } else {
             let (id, title, body, original, group) = if name == "create_document" {
-                let title = documents::document_name(field(a, "name")?)?;
+                let requested = documents::document_name(field(a, "name")?)?;
+                let standard = crate::file_formats::standard_name(requested);
+                let title = if matches!(crate::file_formats::extension(std::path::Path::new(requested)).as_str(), "md" | "markdown") { &standard } else { requested };
                 let filename = documents::markdown_copy_name(title).to_lowercase();
                 let list = self.query(&tx, None)?;
                 if let Some(version) = a.get("iteration") {
@@ -213,8 +218,29 @@ impl Scope {
         if let Err(e) = library::refresh(&store, replay) {
             result["warning"] = json!(format!("数据库已保存，文件同步失败：{e}"));
         }
-        Ok(result)
+        Ok(public_documents(result))
     }
+}
+
+// Present standard names without changing the internal revision or saved draft
+// metadata (legacy alias names still participate in conflict checks).
+fn public_documents(mut value: Value) -> Value {
+    fn present(doc: &mut Value) {
+        if let Some(name) = doc["name"].as_str() {
+            let filename = documents::markdown_copy_name(name);
+            let standard = crate::file_formats::standard_name(name);
+            doc["name"] = json!(standard);
+            doc["filename"] = json!(filename);
+            doc["mimeType"] = json!("text/markdown");
+        }
+        if let Some(path) = doc["prototype"].as_str() {
+            doc["prototype"] = json!(crate::file_formats::standard_name(path));
+        }
+    }
+    if let Some(list) = value.get_mut("documents").and_then(Value::as_array_mut) {
+        for doc in list { present(doc); }
+    } else { present(&mut value); }
+    value
 }
 
 // Explicit grants pin IDs. All-project grants resolve enabled projects on each call.
@@ -223,6 +249,7 @@ struct Server {
     scopes: Vec<(String, Scope)>,
     routed: bool,
     workflow: bool,
+    exports: RefCell<files::Exports>,
 }
 impl Server {
     fn tools(&self) -> Value {
@@ -247,12 +274,17 @@ impl Server {
         }
         if self.workflow {
             workflow::register(&mut result, self.scopes[0].1.write);
+            files::register(&mut result, true);
         }
         result
     }
     fn call(&self, name: &str, a: &Value) -> Result<Value> {
         if !self.routed {
-            return self.scopes[0].1.call(name, a);
+            return if files::document_supports(name) {
+                files::document(&self.scopes[0].1, name, a, &mut self.exports.borrow_mut())
+            } else {
+                self.scopes[0].1.call(name, a)
+            };
         }
         let all = self.session.as_ref().is_some_and(|s| s.all_projects());
         let template = &self.scopes[0].1;
@@ -292,7 +324,7 @@ impl Server {
         let project: String = db
             .query_row(&format!("{query} AND b.code=?1"), [code], |r| r.get(1))
             .map_err(|_| "项目不存在或已停用")?;
-        let workflow = self.workflow && workflow::supports(name);
+        let workflow = self.workflow && (workflow::supports(name) || files::record_supports(name));
         let kind = if workflow {
             None
         } else {
@@ -310,7 +342,13 @@ impl Server {
             ..base.clone()
         };
         if workflow {
-            workflow::call(&scope, name, a)
+            if files::record_supports(name) {
+                files::record(&scope, name, a, &mut self.exports.borrow_mut())
+            } else {
+                workflow::call(&scope, name, a)
+            }
+        } else if files::document_supports(name) {
+            files::document(&scope, name, a, &mut self.exports.borrow_mut())
         } else {
             scope.call(name, a)
         }
@@ -375,7 +413,12 @@ pub fn run() -> Result<()> {
             "--mcp <资料库根目录> <项目编号或ID，多个用英文逗号分隔> DO|ME|DO,ME [--workflow] [--write]".into(),
         );
     }
-    let path = PathBuf::from(&args[0]).join("数据库/业务数据.sqlite");
+    let base = PathBuf::from(&args[0]);
+    let path = if base.join(library::DATABASE).is_file() {
+        base.join(library::DATABASE)
+    } else {
+        base.join("数据库/业务数据.sqlite")
+    };
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(error)?;
     let mut scopes = vec![];
     for token in args[1].split(',') {
@@ -403,6 +446,7 @@ pub fn run() -> Result<()> {
     let workflow = args[3..].iter().any(|v| v == "--workflow");
     let scope = Server {
         workflow,
+        exports: RefCell::new(files::Exports::default()),
         routed: session.is_some() || workflow || scopes.len() > 1,
         scopes,
         session,
@@ -480,7 +524,7 @@ mod tests {
 #[ignore = "requires cargo build, python3 and the Codex CLI"]
 fn client_interop() {
     let tmp = tempfile::tempdir().unwrap();
-    let store = Store::open(tmp.path().join("数据库/业务数据.sqlite")).unwrap();
+    let store = Store::open(tmp.path().join(crate::library::DATABASE)).unwrap();
     for id in ["p", "q", "private"] {
         store
             .db
@@ -497,6 +541,11 @@ fn client_interop() {
             [json!([{"project":"p","version":"V1"},{"project":"q","version":"V2"}]).to_string()],
         )
         .unwrap();
+    // The fixture is fully committed before Python validates it read-only.
+    // In WAL mode some system SQLite builds cannot open a closed database
+    // read-only until the WAL/SHM sidecars exist. Use DELETE only for this
+    // disposable fixture; the MCP writer opens it in WAL mode as usual.
+    store.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;").unwrap();
     drop(store);
     let exe = std::env::current_exe()
         .unwrap()

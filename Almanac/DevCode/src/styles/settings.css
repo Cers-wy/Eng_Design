@@ -1,19 +1,11 @@
 /* Settings owns the workspace while the native window controls stay mounted. */
 #app[data-active-module=settings]:has([data-settings-workspace]) {
-  --pref-paper: var(--bg-surface);
-  --pref-side: var(--bg-canvas);
   --pref-edge: var(--border-edge);
   grid-template-columns: minmax(0,1fr);
-  background: var(--pref-paper);
-}
-.almanac-light #app[data-active-module=settings]:has([data-settings-workspace]) {
-  --pref-paper: #fff;
-  --pref-side: #f7f7f9;
-  --pref-edge: #eaeaec;
 }
 #app[data-active-module=settings]:has([data-settings-workspace]) :is(.sidebar,.topbar-left,.location-bar,.inspector) { display: none; }
 #app[data-active-module=settings]:has([data-settings-workspace]) .shell-topbar {
-  grid-area: 1/1; width: 100%; background: linear-gradient(to right,var(--pref-side) calc(var(--shell-rail) - 1px),var(--pref-edge) calc(var(--shell-rail) - 1px) var(--shell-rail),var(--pref-paper) var(--shell-rail));
+  grid-area: 1/1; width: 100%; background: transparent;
 }
 #app[data-active-module=settings]:has([data-settings-workspace]) .work-frame { grid-area: 2/1; }
 #app[data-active-module=settings]:has([data-settings-workspace]) .workspace-body { grid-template-columns: minmax(0,1fr); }
@@ -22,10 +14,10 @@
   display: grid; width: 100%; height: 100%; padding: 0; max-width: none;
   grid-template-columns: var(--shell-rail) minmax(0,1fr);
   grid-template-rows: minmax(0,1fr); font-weight: 400; font-size: 14px;
-  color: var(--ink); background: var(--pref-paper);
+  color: var(--ink); background: transparent;
 }
 .pref-rail {
-  background: var(--pref-side); border-right: 1px solid var(--pref-edge); padding: 0 10px 20px;
+  background: transparent; border: 0; padding: 0 10px 20px;
   display: flex; flex-direction: column; overflow: hidden; min-width: 0;
 }
 #app .pref-rail button {
@@ -40,7 +32,7 @@
   stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round;
 }
 #app .pref-rail button:hover { background: var(--bg-hover); }
-#app .pref-rail button[aria-current] { background: color-mix(in srgb, var(--ink) 7%, transparent); font-weight: 500; }
+#app .pref-rail button[aria-current] { background: var(--bg-active); font-weight: 500; }
 .pref-search {
   display: flex; align-items: center; gap: 8px; flex: none; padding: 0 12px; min-height: 34px;
   border-radius: 20px; border: 1px solid var(--border-strong); margin: 14px 0 6px; color: var(--ink-3);
@@ -103,11 +95,11 @@
 .pref-sample { display: block; position: relative; margin: 0 5px 10px; height: clamp(64px,14cqi,120px); border-radius: 8px; overflow: hidden; background: linear-gradient(130deg,#879dd4,#b1a5e2 52%,#e5b5a0); }
 .pref-modes button:last-child .pref-sample { background: linear-gradient(135deg,#55628e,#5d5084 60%,#965d67); }
 .pref-window {
-  --paper: #fefeff; --rail: #e7e8ed; --bar: #c9ccd7;
+  --paper: #fff; --rail: #faf9f8; --bar: #d2cec7;
   position: absolute; inset: 15% 10% -6%; border-radius: 6px 6px 0 0;
-  background: linear-gradient(90deg,var(--rail) 30%,var(--paper) 30%); box-shadow: 0 2px 9px #18214a38;
+  background: radial-gradient(ellipse at left top,var(--rail),var(--paper) 78%); box-shadow: 0 2px 9px #18214a38;
 }
-.pref-window.dark { --paper: #262733; --rail: #181a24; --bar: #4d5062; }
+.pref-window.dark { --paper: #393735; --rail: #292827; --bar: #726e67; }
 .pref-window + .pref-window { clip-path: inset(0 0 0 50%); }
 .pref-window::before { content: ''; position: absolute; left: 5%; top: 10%; width: 3px; height: 3px; border-radius: 50%; background: #ed7b72; box-shadow: 5px 0 #e8b94e,10px 0 #75b98c; }
 .pref-window::after { content:''; position: absolute; left: 4%; top: 31%; width: 22%; height: 7%; background: #d7a64c; border-radius: 2px; box-shadow: 0 11px var(--bar),0 22px var(--bar); }
@@ -116,7 +108,7 @@
 .pref-window i:last-child { top: 56%; }
 /* Search floats over the sheet so focus never moves the content edge. */
 #app.sidebar-collapsed .pref-rail:has(input:is(:focus, :not(:placeholder-shown))) {
-  position: relative; z-index: 2; width: max(200px, var(--sidebar-width)); box-shadow: var(--sh-3);
+  position: relative; z-index: 2; width: max(200px, var(--sidebar-width)); background: var(--bg-surface); box-shadow: var(--sh-3);
 }
 #app.sidebar-collapsed .pref-rail:not(:has(input:is(:focus, :not(:placeholder-shown)))) {
   button { justify-content: center; padding: 0; height: 36px; }

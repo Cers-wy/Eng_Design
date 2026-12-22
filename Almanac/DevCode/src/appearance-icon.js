@@ -1,5 +1,6 @@
 import defaultIcon from '../src-tauri/icons/icon.png';
 import { call } from './core/api.js';
+import { compatibleExtensions, extension } from './core/file-formats.js';
 import { button, esc, problemText } from './core/ui.js';
 
 const SIDE = 256;
@@ -12,7 +13,7 @@ function makeCanvas() {
 }
 
 async function formatImage(file) {
-  if (!file.size || file.size > MAX_SIZE || !/\.(png|jpe?g|webp)$/i.test(file.name)) {
+  if (!file.size || file.size > MAX_SIZE || !['png', 'jpg', 'jpeg', 'webp'].includes(extension(file.name))) {
     throw new Error('请选择不超过 8 MB 的 PNG、JPEG 或 WebP 图片。');
   }
   const prefix = new Uint8Array(await file.slice(0, 12).arrayBuffer());
@@ -22,7 +23,7 @@ async function formatImage(file) {
   const webp = matches(0, [82, 73, 70, 70]) && matches(8, [87, 69, 66, 80]);
   if (!(png || jpeg || webp)) throw new Error('图片内容不是有效的 PNG、JPEG 或 WebP。');
   let image;
-  try { image = await createImageBitmap(file); }
+  try { image = await createImageBitmap(file.slice(0, file.size, png ? 'image/png' : jpeg ? 'image/jpeg' : 'image/webp')); }
   catch { throw new Error('无法读取这张图片，请试试另一张。'); }
   try {
     if (image.width > 4096 || image.height > 4096) throw new Error('请选择宽和高均不超过 4096 像素的图片。');
@@ -61,7 +62,7 @@ export function appearanceIcon() {
         <img class="appearance-icon-preview" data-icon-preview src="${esc(shown)}" alt="当前应用图标" width="32" height="32">
         ${button('settings-icon-choose', '更换图标', 'folder-open', { text: true, plain: true, className: 'appearance-icon-choose', disabled: busy })}
         ${button('settings-icon-default', '恢复默认', 'reset', { text: true, plain: true, quiet: true, disabled: busy || !custom })}
-        <input type="file" data-icon-input accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden>
+        <input type="file" data-icon-input accept="${compatibleExtensions(['png', 'jpg', 'jpeg', 'webp']).map(ext => '.' + ext).join(',')},image/png,image/jpeg,image/webp" hidden>
       </div>
     </div>`;
   }

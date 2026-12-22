@@ -394,11 +394,6 @@
 }
 .invoice-select-row .check input:checked + .check-mark::before { height: 4px; transform: rotate(-45deg); }
 .almanac-light .invoice-row .status-badge { color: var(--text-primary) !important; }
-.almanac-light #app .nav-item[aria-current="page"] {
-  --nav-item-background: var(--bg-active);
-  --nav-item-shadow: inset 0 0 0 1px var(--border-edge);
-}
-
 /* Settings options have labels; keep the shared icon-only sizing off them. */
 #app .theme-switch > button.icon-btn {
   display: inline-flex; flex-direction: row; padding: 4px 7px;

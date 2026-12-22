@@ -1,4 +1,4 @@
-# EngDesign 3.0.7
+# EngDesign 3.0.8
 
 从项目根目录启动 macOS 开发窗口。需要 Node.js 22.12+ 或 24、Rust stable 和 Xcode 命令行工具。手动 Git 同步另外使用系统的 Git。
 
@@ -12,7 +12,9 @@ npm run tauri -- dev
 
 默认保存到系统文稿目录下的 `文档/EngDesign 开发版` 或 `文档/EngDesign`。首次升级通过 SQLite 备份接口读取旧库，保留旧文件。设置 → 数据管理 → 更改保存位置可选择空文件夹。应用校验新库后切换，旧目录保留为副本。配置文件 `library.json` 记录当前路径，macOS 开发版配置目录是 `~/Library/Application Support/app.engdesign.development`。自定义环境变量 `ALMANAC_DATA_DIR` 将配置与默认资料库隔离到指定目录，资料库位于其“资料”子目录。
 
-“数据库/业务数据.sqlite”保存完整本地数据。首次升级会复制旧库，校验内容、关联和附件，生成“迁移核对.json”，成功后把同目录下的 almanac.sqlite 保留为“升级前备份.sqlite”。新旧主库同时存在时会停止升级。升级前请退出旧版，升级后不要再用旧版打开这个目录。
+“数据库/业务数据.engsqlite”保存完整本地数据。首次升级会复制旧库，校验内容、关联和附件，生成“迁移核对.engjson”，成功后把同目录下的 almanac.sqlite 保留为“升级前备份.engsqlite”。新旧主库同时存在时会停止升级。升级前请退出旧版，升级后不要再用旧版打开这个目录。已有业务数据.sqlite 在关闭旧版、数据库完整性校验与 WAL 检查点完成后迁移为业务数据.engsqlite。
+
+本地资料库对任意非空扩展名统一动态添加 eng 前缀（如 .engmd、.engpng、.engpdf、.engdwg），无需预先配置格式清单；eng 加非空后缀为保留的专用格式命名空间，复合扩展名只映射最后一段。不编码、不压缩、不改附件原始字节。界面内保持标准格式识别，外部导出及 Git 快照协议仍使用标准扩展名。没有扩展名的文件保留原名；Markdown 正文图片保留标准图片扩展名和相对引用，避免分享文档后无法显示图片；原型运行缓存遵循浏览器所需的标准资源文件名。
 
 编号由模块前缀、年月和四位流水号组成。旧库缺少统一创建时间，历史记录使用迁移月份。项目、任务、需求、迭代、发票、原型、文档、会议纪要、字典和工具分别使用 PR、TA、RE、IT、IN、YX、DO、ME、ZD 和 GJ。业务编号与数据库内部关联键分开保存。
 
@@ -20,7 +22,7 @@ npm run tauri -- dev
 
 ### 开发版只使用一个测试库
 
-日常开发、重启、更新开发包和验包时都沿用开发版 `library.json` 指向的资料库。当前默认数据库为 `~/Documents/文档/EngDesign 开发版/数据库/业务数据.sqlite`。启动时不设置 `ALMANAC_DATA_DIR`，不为每次验包创建临时库、基线或副本，也不重新生成示例数据。手动增删改的内容随库保留。
+日常开发、重启、更新开发包和验包时都沿用开发版 `library.json` 指向的资料库。当前默认数据库为 `~/Documents/文档/EngDesign 开发版/数据库/业务数据.engsqlite`。启动时不设置 `ALMANAC_DATA_DIR`，不为每次验包创建临时库、基线或副本，也不重新生成示例数据。手动增删改的内容随库保留。
 
 验包前先核对配置和数据库路径。开发版已运行时，复用当前窗口，不再启动第二个写入实例。验证用只读查询和现有记录，禁止对这份库执行清空、重置或批量造数操作。数据库、附件和本机配置不随开发包或源码发布。
 
@@ -84,6 +86,8 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 
 文档模块按需加载本地 Vditor，即时渲染使用 IR 模式。新建会议纪要直接打开模板，保存时按日期和当日流水号命名。右键文档可在 PRD 与会议纪要之间转换。转为会议纪要前请确认解除项目、迭代及原型关联，原型库记录仍保留。直接输入 Markdown 语法即可就地排版，也可编辑已排版的正文。标题栏只显示一个切换按钮。即时预览时点击源码图标进入 Markdown 源码，源码中点击眼睛图标返回即时预览。按住 Shift 点击该按钮可进入或退出只读预览，方便复制代码。三种视图共用草稿。正文随窗口变宽，宽表格可在窄窗内单独横向滚动。单击链接或按住 ⌘ 或 Ctrl 单击可打开网页、邮件、页内标题、文档库里文件名唯一匹配的 Markdown 或当前关联的 HTML 原型。按住 Alt / Option 点击链接文字可编辑。任务清单在即时编辑模式下可勾选。
 
+文档列表右键「在文件夹中打开」会生成最近一次保存版本的标准 Markdown 临时副本，并在同级文件夹保留正文引用的本地图片及标准图片后缀。库内 .engmd 原文件不变；每次生成独立副本，不覆盖此前导出。分享本地图片时请将 Markdown 和图片文件夹一并复制到目标位置；远程图片链接不变，接收方需要链接的读取权限。
+
 ## AI 会话试用
 
 开发版与正式版的可执行文件均支持 MCP stdio。安装正式版后，可在「设置 → AI 接入」配置。手动配置时，客户端的 command 填写应用内 Contents/MacOS/almanac-desktop 的绝对路径。以下为只读参数示例，项目编号取自项目列表。
@@ -104,7 +108,7 @@ Codex TOML 示例
 
 ```toml
 [mcp_servers.engdesign]
-command = "/绝对路径/EngDesign 3.0.7 开发版.app/Contents/MacOS/almanac-desktop"
+command = "/绝对路径/EngDesign 3.0.8 开发版.app/Contents/MacOS/almanac-desktop"
 args = ["--mcp", "/绝对路径/EngDesign 开发版", "PR2026120001,PR2026120003", "DO,ME"]
 ```
 
@@ -114,7 +118,7 @@ Antigravity JSON 示例
 {
   "mcpServers": {
     "engdesign": {
-      "command": "/绝对路径/EngDesign 3.0.7 开发版.app/Contents/MacOS/almanac-desktop",
+      "command": "/绝对路径/EngDesign 3.0.8 开发版.app/Contents/MacOS/almanac-desktop",
       "args": ["--mcp", "/绝对路径/EngDesign 开发版", "PR2026120001,PR2026120003", "DO,ME"]
     }
   }
@@ -128,6 +132,15 @@ Antigravity JSON 示例
 在 DevCode/src-tauri 运行 `cargo build && cargo test client_interop -- --ignored --nocapture`。测试使用临时库和临时 CODEX_HOME，调用本机 Codex app-server 与独立 stdio 进程，不启动模型会话。用户已确认 Antigravity 应用内验证通过。尚未检测桌面未保存内容，建议仅在隔离库试用，避免与桌面同时编辑。
 
 原型预览缓存使用“原型 YX年月流水号-短校验码”，校验码区分不同库中的同号原型。启动时迁移可匹配的旧 UUID 目录，遇到目标已存在则保留两份。
+
+### AI 标准文件格式读取
+
+内部保存继续使用 `.engmd`、`.engpdf`、`.engdocx`、`.engxlsx` 等 ENG 后缀。MCP 自动去掉最后一个扩展名的 ENG 前缀，按标准文件名及 MIME 类型交付原始文件；不加密、不解码重编码，不把 Office 或 PDF 强行转成 Markdown。未知类型保留原始扩展名，MIME 回退为 application/octet-stream。
+
+- `read_document` 继续直接返回 Markdown 正文、标准文件名和 revision。
+- `list_document_files` / `read_document_file`：按文档编号列出及读取 Markdown、文档图片和关联原型资源。使用返回的 fileId；Markdown 快照携带引用的本地图片及标准扩展名。
+- `list_record_files` / `read_record_file`：启用 workflow 后按 RE/TA 编号列出及读取需求、任务附件。需要 project 和 record，读取时另传 fileId。不会开放发票或未授权项目。
+- 读取结果提供标准 name、mimeType、size、sha256、path 和 file URI。仅本机 stdio 客户端可直接使用这些路径，解析能力由客户端决定。列表不复制文件；读取时生成独立临时副本，正常退出服务时清理，不改动原库。单个附件上限 32 MB，每个会话累计 256 MB、128 次副本；关闭并刷新连接可释放副本。撤销授权阻止后续读取，已交付的副本不能追溯撤销。
 
 ### 需求、任务与迭代闭环
 
