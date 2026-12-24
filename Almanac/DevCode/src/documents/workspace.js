@@ -676,7 +676,7 @@ export function documentsWorkspace(store, links = {}) {
       .map(([id,fields]) => [id, fields.title]);
     const group = groupFields(store, groups.map(group => ({ group })), record.group, catalog);
     openModal('文档归属', group.html, {
-      origin, compact: true, closeLabel: '取消',
+      origin: isolate ? undefined : origin, returnFocus: origin, compact: true, closeLabel: '取消',
       actions: dialogButton('submit-modal', '确认', { primary: true }),
       onChange: group.onChange,
       async onSubmit(form, close) {
@@ -1090,7 +1090,7 @@ export function documentsWorkspace(store, links = {}) {
     if (!items.length) return run(bindPrototype);
     const options = items.map(item => [item.id, item.name]);
     openModal('关联原型', select('原型', 'prototype', '', [['', '请选择'], ...options], 'required'), {
-      origin, compact: true, closeLabel: '取消',
+      origin: isolate ? undefined : origin, returnFocus: origin, compact: true, closeLabel: '取消',
       actions: dialogButton('choose-local-prototype', '从本地选择') + dialogButton('submit-modal', '关联', { primary: true }),
       async onAction(key, _form, close) {
         if (key !== 'choose-local-prototype') return;

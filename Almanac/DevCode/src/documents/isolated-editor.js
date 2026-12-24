@@ -56,12 +56,26 @@ export function createIsolatedEditor(container, options) {
     const modal = document.querySelector('dialog[open]');
     const menu = document.querySelector(':popover-open, .floating-menu');
     const box = [rect.x, rect.y, rect.width, rect.height, !!(modal || menu || container.closest('[inert]')), !!modal];
-    const layers = modal ? [modal] : document.querySelectorAll(
+    // Native even-odd masks would paint the editor back over any overlap.
+    // Cut out only the parts of the picker outside the dialog.
+    const dialog = modal?.getBoundingClientRect();
+    const layers = modal ? [modal, ...document.querySelectorAll(':popover-open')] : document.querySelectorAll(
       '.document-library-toggle, :popover-open, .floating-menu, .floating-tooltip.is-visible');
     for (const layer of layers) {
       const r = layer.getBoundingClientRect();
       if (r.right <= rect.left || r.left >= rect.right || r.bottom <= rect.top || r.top >= rect.bottom) continue;
-      box.push(r.left - rect.left, r.top - rect.top, r.width, r.height);
+      if (!dialog || layer === modal) {
+        box.push(r.left - rect.left, r.top - rect.top, r.width, r.height);
+        continue;
+      }
+      const band = (left, top, right, bottom) => {
+        if (right > left && bottom > top) box.push(left - rect.left, top - rect.top, right - left, bottom - top);
+      };
+      band(r.left, r.top, r.right, Math.min(r.bottom, dialog.top));
+      band(r.left, Math.max(r.top, dialog.bottom), r.right, r.bottom);
+      const top = Math.max(r.top, dialog.top), bottom = Math.min(r.bottom, dialog.bottom);
+      band(r.left, top, Math.min(r.right, dialog.left), bottom);
+      band(Math.max(r.left, dialog.right), top, r.right, bottom);
     }
     const signature = JSON.stringify(box);
     if (signature === lastLayout) return;
@@ -153,7 +167,7 @@ export function createIsolatedEditor(container, options) {
   const modal = document.querySelector('dialog');
   if (modal) {
     size.observe(modal);
-    overlays.observe(modal, { attributes: true, attributeFilter: ['open'] });
+    overlays.observe(modal, { childList: true, attributes: true, attributeFilter: ['open'] });
   }
   window.addEventListener('pagehide', destroy, { signal: listeners.signal });
   document.addEventListener('toggle', layout, { capture: true, signal: listeners.signal });

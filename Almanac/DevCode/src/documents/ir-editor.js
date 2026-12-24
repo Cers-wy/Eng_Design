@@ -1,3 +1,4 @@
+import { strongBoundaries } from './cjk-strong.js';
 import { jumpToHeading, trackHeadings } from './heading-navigation.js';
 import { bindMarkdownLinks, followAnchor } from './links.js';
 import { destroyIR, releaseParser, retainParser } from './editor-lifetime.js';
@@ -13,7 +14,7 @@ const themePath = cdn + '/dist/css/content-theme';
 export function createLiveMarkdownEditor(container, options) {
   let text = options.initialValue, live = options.live, instance, source, selection, pending = false;
   let reading = options.reading, page;
-  let generation = 0, observer, listeners, focusWhenReady = false;
+  let generation = 0, charts, observer, listeners, focusWhenReady = false;
   let revision = 0, pendingHeading;
   let previous, pristine = false;
   let imageReads = Promise.resolve();
@@ -155,7 +156,8 @@ export function createLiveMarkdownEditor(container, options) {
     const element = document.createElement('div');
     container.append(element);
     const [style, content, code] = theme();
-    const charts = renderer.bindEditorCharts(container, signal);
+    charts = renderer.bindEditorCharts(container, signal);
+    charts.startDocument();
     const editor = new Vditor(element, {
       cdn, lang: 'zh_CN', mode: 'ir', theme: style, value: text, icon: '',
       link: { isOpen: false }, toolbar: [], height: '100%', width: '100%', cache: { enable: false },
@@ -171,7 +173,14 @@ export function createLiveMarkdownEditor(container, options) {
         pristine = true;
         const root = editor.vditor.ir.element;
         root.setAttribute('aria-label', 'Markdown 即时渲染');
-        if (installIRCompatibility(editor.vditor.lute, root, text)) editor.clearStack();
+        const repaired = installIRCompatibility(editor.vditor.lute, root, text);
+        // The initial value was parsed before the per-editor adapter was installed.
+        if (strongBoundaries(text)) editor.setValue(text, true);
+        else if (repaired) editor.clearStack();
+        // Catch previews generated before Vditor attached them to this editor.
+        for (const panel of root.querySelectorAll('.vditor-ir__preview:has(> .language-mermaid)')) {
+          editor.constructor.mermaidRender(panel, cdn, style);
+        }
         refreshAllFolds(root);
         root.addEventListener('click', event => toggleFold(event, root), { signal, capture: true });
         observer = new MutationObserver(changes => {
@@ -332,6 +341,7 @@ export function createLiveMarkdownEditor(container, options) {
         ir.element.replaceChildren(restore.content);
         instance.clearStack();
       } else {
+        charts.startDocument();
         instance.setValue(text, true);
         // setValue(true) already seeded undo. Avoid the deferred duplicate full serialization.
         clearTimeout(ir.processTimeoutId);

@@ -2,8 +2,8 @@ let counter = 0;
 let queue = Promise.resolve();
 const pending = new WeakMap();
 
-// Limit the hint to the first fence near the top. IntersectionObserver
-// remains authoritative for rendering, and handles all later diagrams.
+// Preload early fences while Lute is loading. Once parsed, the first two
+// actual diagrams are rendered even if they are far below the fold.
 export function hasLeadingChart(text) {
   const start = text.slice(0, 480).split('\n', 12);
   const fence = start.find(line => /^ {0,3}(?:`{3,}|~{3,})/.test(line));
@@ -15,6 +15,7 @@ export function warmLeadingChart(text) {
 }
 
 function showError(target, message) {
+  target.removeAttribute('aria-busy');
   target.closest('.document-mermaid')?.setAttribute('data-mermaid-error', 'true');
   const hint = document.createElement('div');
   hint.className = 'document-mermaid-error';
@@ -38,7 +39,7 @@ function enqueue(target, code, dark, current) {
       if (!active()) return;
       mermaid.initialize({
         startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true,
-        theme: dark ? 'dark' : 'default', fontFamily: 'inherit',
+        theme: dark ? 'dark' : 'default', fontFamily: '"PingFang SC", "Microsoft YaHei", Arial, sans-serif',
         // Diagram frontmatter can still select ELK or another layout.
         layout: 'dagre',
         sequence: { showSequenceNumbers: true, diagramMarginX: 8, diagramMarginY: 8, boxMargin: 8 },
@@ -47,6 +48,7 @@ function enqueue(target, code, dark, current) {
       const { svg } = await mermaid.render(id, code);
       if (!active()) return;
       target.innerHTML = svg;
+      target.removeAttribute('aria-busy');
       target.setAttribute('data-processed', 'true');
       target.closest('.document-mermaid')?.removeAttribute('data-mermaid-error');
     } catch (error) {
@@ -65,9 +67,10 @@ function enqueue(target, code, dark, current) {
 // Keep observations local to the document. Never retain a previous file's
 // detached code blocks when the IR shell is reused for the next document.
 const editors = new WeakMap();
+const scheduled = new WeakMap();
 
 export function chartObserver(root, signal) {
-  let observer, first = true;
+  let observer, first = true, eager = 0;
   const callbacks = new Map();
   function clear() {
     observer?.disconnect();
@@ -75,8 +78,17 @@ export function chartObserver(root, signal) {
   }
   signal.addEventListener('abort', clear, { once: true });
   return {
+    startDocument() {
+      clear();
+      first = true;
+      eager = 2;
+    },
     observe(target, render) {
       if (signal.aborted) return;
+      if (eager > 0) {
+        eager--;
+        return render();
+      }
       if (typeof IntersectionObserver === 'undefined') return render();
       // WebKit may delay its first intersection callback. Check the first
       // diagram once, without forcing layout for every block in a large file.
@@ -94,7 +106,7 @@ export function chartObserver(root, signal) {
           callbacks.delete(target);
           callback?.();
         }
-      }, { root, rootMargin: '400px 0px' });
+      }, { root, rootMargin: '1000px 0px' });
       callbacks.set(target, render);
       observer.observe(target);
     },
@@ -124,7 +136,11 @@ export function renderEditorCharts(panel, theme) {
       const container = target.closest('.document-editor-host');
       const charts = editors.get(container);
       const current = () => target.textContent === source && editors.get(container) === charts;
-      if (!charts || !current()) return;
+      if (!charts || !target.isConnected || !current()) return;
+      const previous = scheduled.get(target);
+      if (previous?.source === source && previous.charts === charts) return;
+      scheduled.set(target, { source, charts });
+      target.setAttribute?.('aria-busy', 'true');
       charts.observe(target, () => enqueue(target, source.trim(), theme === 'dark', current));
     });
   }
@@ -135,9 +151,11 @@ export function hydrateMermaid(root, current, signal) {
   if (!hosts.length || signal.aborted) return;
   const dark = !document.documentElement.classList.contains('almanac-light');
   const charts = chartObserver(root, signal);
+  charts.startDocument();
   for (const host of hosts) {
     const preview = host.querySelector('.document-mermaid-preview');
     if (!preview) continue;
+    preview.setAttribute('aria-busy', 'true');
     charts.observe(host, () => enqueue(preview, host.querySelector('pre > code')?.textContent?.trim(), dark, current));
   }
 }

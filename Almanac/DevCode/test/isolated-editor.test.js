@@ -25,7 +25,7 @@ function setup(t) {
   };
   const container = {
     closest: () => null,
-    getBoundingClientRect: () => ({ x: 10, y: 20, width: 300, height: 400 }),
+    getBoundingClientRect: () => ({ x: 10, y: 20, left: 10, top: 20, right: 310, bottom: 420, width: 300, height: 400 }),
   };
   const host = createIsolatedEditor(container, {
     initialValue: 'A', live: true, reading: false,
@@ -120,4 +120,24 @@ test('macOS editor retains named image suffixes and accepts unnamed clipboard da
   assert.deepEqual(errors, []);
   receive('upload', 1, 13, { url: 'data:text/plain;base64,QQ==', name: 'fake.jpg' });
   assert.deepEqual(errors, ['无效的图片']);
+});
+
+test('modal and overflowing picker have disjoint native cutouts that clear on close', async t => {
+  const { host, messages } = setup(t);
+  const layer = (left, top, width, height) => ({
+    getBoundingClientRect: () => ({ left, top, width, height, right: left + width, bottom: top + height }),
+  });
+  const dialog = layer(40, 80, 200, 160);
+  const picker = layer(60, 180, 200, 180);
+  document.querySelector = selector => selector === 'dialog[open]' ? dialog : picker;
+  document.querySelectorAll = () => [picker];
+  host.requestMeasure();
+  await setImmediate();
+  assert.deepEqual(messages.at(-1)[2], [10, 20, 300, 400, true, true,
+    30, 60, 200, 160, 50, 220, 200, 120, 230, 160, 20, 60]);
+  document.querySelector = () => null;
+  document.querySelectorAll = () => [];
+  host.requestMeasure();
+  await setImmediate();
+  assert.deepEqual(messages.at(-1)[2], [10, 20, 300, 400, false, false]);
 });

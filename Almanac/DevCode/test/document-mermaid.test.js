@@ -108,3 +108,18 @@ test('a visible first chart is scheduled without waiting for a WebKit intersecti
   assert.equal(renders, 1);
   assert.deepEqual([...targets], [offscreen]);
 });
+
+test('opening or switching documents starts the first two charts before scrolling and defers distant charts', t => {
+  const {controller, targets, change} = observerFixture(t);
+  const charts = chartObserver(pane, controller.signal);
+  const calls = [];
+  for (const file of ['first','second']) {
+    charts.startDocument();
+    assert.equal(targets.size, 0);
+    for (let i = 0; i < 3; i++) charts.observe({ ...offscreen }, () => calls.push(file + i));
+    assert.deepEqual(calls.slice(-2), [file+'0', file+'1']);
+    assert.equal(targets.size, 1);
+  }
+  change([...targets][0], true);
+  assert.deepEqual(calls, ['first0','first1','second0','second1','second2']);
+});

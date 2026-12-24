@@ -1,3 +1,4 @@
+import { strongBoundaries } from './cjk-strong.js';
 import { decorateBareLinks, hasBareLink } from './bare-links.js';
 import MarkdownIt from 'markdown-it';
 
@@ -96,12 +97,16 @@ export function installIRCompatibility(lute, root, markdown) {
     if (hasBareLink(html)) decorateBareLinks(template.content);
     return template.innerHTML;
   }
-  lute.Md2VditorIRDOM = value => enhance(render(value), value);
+  lute.Md2VditorIRDOM = value => {
+    const prepared = strongBoundaries(value);
+    return enhance(prepared ? prepared.restore(render(prepared.text)) : render(value), value);
+  };
   lute.SpinVditorIRDOM = html => {
     // Reference definitions are appended to the edited block by Vditor before
     // spinning it. Capture those titles before the underlying parser drops them.
     const source = hasReferences(html) ? serialize(html) : '';
-    return enhance(spin(html), source);
+    const prepared = strongBoundaries(html, true);
+    return enhance(prepared ? prepared.restore(spin(prepared.text)) : spin(html), source);
   };
   const needsRepair = hasBareLink(markdown) || root.querySelector(referenceBlock + ',' + inlineMarker);
   if (needsRepair) {

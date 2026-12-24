@@ -192,7 +192,7 @@
   & [data-md-inline-style="sup"], & sup { font-size: .78em; vertical-align: super; }
   & [data-md-fold-start] summary { cursor: pointer; }
   & [data-md-fold-hidden], & [data-md-fold-end]:not(.vditor-ir__node--expand) { display: none !important; }
-  & :is(.language-mermaid, .document-mermaid-preview) > svg { width: 100%; height: auto; stroke: none; }
+  & :is(.language-mermaid, .document-mermaid-preview) > svg { width: 100%; height: auto; letter-spacing: normal; stroke: none; }
   & :is(.language-mermaid, .document-mermaid-preview) { display: flex; justify-content: center; overflow: auto; }
   & .document-mermaid { background: transparent; padding: 0; cursor: default; }
   & .katex-display { overflow-x: auto; padding-block: .35em; }
@@ -245,3 +245,17 @@
 
 /* Reserve space for deferred charts, including consecutive diagram fences. */
 .md-reading .document-mermaid-preview:empty { min-height: 160px; }
+
+/* Leave the editable source alone while the preview renderer loads. */
+.document-editor-host :is(.vditor-ir__preview > .language-mermaid, .document-mermaid-preview)[aria-busy="true"] {
+  min-height: 150px;
+  align-items: center;
+  font-size: 0;
+  line-height: 0;
+}
+.document-editor-host :is(.vditor-ir__preview > .language-mermaid, .document-mermaid-preview)[aria-busy="true"]::before {
+  content: '图表加载中…';
+  font: 13px/1.6 system-ui, sans-serif;
+  color: var(--md-ink);
+  opacity: .7;
+}

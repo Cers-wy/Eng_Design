@@ -1,3 +1,4 @@
+import { strongBoundaries } from './cjk-strong.js';
 import { decorateBareLinks } from './bare-links.js';
 import DOMPurify from 'dompurify';
 import Vditor from 'vditor';
@@ -39,9 +40,10 @@ function codeBlock(pre, code) {
 }
 
 export async function renderReading(page, text, cdn, theme, resolveImage, current, signal) {
-  const html = await Vditor.md2html(text, { cdn, markdown: { gfmAutoLink: false, toc: true, sanitize: true, footnotes: true } });
+  const prepared = strongBoundaries(text);
+  const html = await Vditor.md2html(prepared?.text ?? text, { cdn, markdown: { gfmAutoLink: false, toc: true, sanitize: true, footnotes: true } });
   if (!current()) return;
-  page.innerHTML = DOMPurify.sanitize(html, {
+  page.innerHTML = DOMPurify.sanitize(prepared ? prepared.restore(html) : html, {
     ALLOWED_TAGS: 'a abbr b blockquote br code del details div em h1 h2 h3 h4 h5 h6 hr i img input ins kbd li mark ol p pre s small span strong sub summary sup table tbody td th thead tr ul'.split(' '),
     ALLOWED_ATTR: 'alt align checked class colspan disabled href id rowspan src start title type'.split(' '),
     ALLOW_DATA_ATTR: false, SANITIZE_NAMED_PROPS: true,

@@ -185,3 +185,41 @@ test('reading and editable bare links use the same destination and skip existing
     assert.deepEqual(opened, ['https://tauri.app/', 'https://tauri.app/']);
   }
 });
+
+test('Lute pairs Chinese punctuation across the whole syntax fixture in reading, IR and repeated edits', async () => {
+  const { strongBoundaries } = await import('../src/documents/cjk-strong.js');
+  const text = readFileSync(new URL('../../Markdown语法测试.md', import.meta.url), 'utf8')
+    .split(/\r?\n/).find(line => line.startsWith('- 普通加粗'));
+  const expected = ['核心关键词','“重点内容”','（括号加粗）','关键词：','100%'];
+  const parser = globalThis.Lute.New();
+  const element = doc.createElement('div');
+  const check = html => {
+    element.innerHTML = html;
+    assert.deepEqual(Array.from(element.querySelectorAll('strong')).map(el => el.textContent), expected);
+    assert.ok(!html.includes('※⁂※'));
+  };
+  const prepared = strongBoundaries(text);
+  check(prepared.restore(parser.Md2HTML(prepared.text)));
+  assert.ok(!element.textContent.includes('**'));
+  installIRCompatibility(parser, element, text);
+  let ir = parser.Md2VditorIRDOM(text);
+  for (let i = 0; i < 3; i++) {
+    check(ir);
+    assert.equal(parser.VditorIRDOM2Md(ir).trim(), text);
+    ir = parser.SpinVditorIRDOM(ir);
+  }
+});
+
+test('temporary CJK boundaries preserve code, literal marks, escaped stars and links', async () => {
+  const { strongBoundaries } = await import('../src/documents/cjk-strong.js');
+  const text = '※⁂※ 这是**“内容”**示例 `这是**“内容”**示例` \\*\\*原样\\*\\* [链接](https://example.com/这是**“内容”**示例)\n\n```txt\n这是**“内容”**示例\n```';
+  const prepared = strongBoundaries(text);
+  const parser = globalThis.Lute.New();
+  const element = doc.createElement('div');
+  element.innerHTML = prepared.restore(parser.Md2HTML(prepared.text));
+  assert.equal(element.querySelectorAll('strong').length, 1);
+  assert.ok(element.textContent.includes('※⁂※'));
+  assert.ok(element.textContent.includes('**原样**'));
+  assert.equal(decodeURIComponent(element.querySelector('a').getAttribute('href')), 'https://example.com/这是**“内容”**示例');
+  for (const code of Array.from(element.querySelectorAll('code'))) assert.equal(code.textContent.trim(), '这是**“内容”**示例');
+});
