@@ -153,9 +153,9 @@ export const embeddedImage = src => /^data:image\/(?:png|jpeg|gif|webp|avif);bas
 
 export { imageDestination } from './image-reference.js';
 
-export function imageReferences(text) {
+export function imageReferences(text, accept = localImage) {
   return [...new Set([...markdownFragment(parser.render(text)).querySelectorAll('img')]
-    .map(node => node.getAttribute('src')).filter(localImage))];
+    .map(node => node.getAttribute('src')).filter(accept))];
 }
 
 function fragment(html) {
@@ -333,4 +333,31 @@ export function markdownWithImage(text, offset, src) {
   const trailing = after.startsWith('\n\n') ? '' : after.startsWith('\n') ? '\n' : '\n\n';
   const insertion = leading + '![原型截图](' + src + ')' + trailing;
   return { text: before + insertion + after, caret: offset + insertion.length };
+}
+
+// Markdown-it supplies source lines for both ATX and Setext headings.
+export function documentHeadings(text) {
+  const tokens = parser.parse(text, {});
+  const headings = [], parents = [];
+  let offset = 0, line = 0;
+  for (const [i, token] of tokens.entries()) {
+    if (token.type !== 'heading_open') continue;
+    while (line < token.map[0]) {
+      offset = text.indexOf('\n', offset) + 1;
+      line++;
+    }
+    const level = Number(token.tag[1]);
+    const inline = tokens[i + 1];
+    const title = inline.children.map(child => {
+      if (child.type === 'softbreak' || child.type === 'hardbreak') return ' ';
+      return child.type === 'html_inline' ? '' : child.content;
+    }).join('').trim() || '无标题';
+    while (parents.length && parents.at(-1).level >= level) parents.pop();
+    const item = { title, level, offset, index: headings.length, children: [] };
+    parents.at(-1)?.children.push(item);
+    item.root = !parents.length;
+    headings.push(item);
+    parents.push(item);
+  }
+  return headings;
 }

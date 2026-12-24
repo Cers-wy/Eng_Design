@@ -1,3 +1,4 @@
+import { decorateBareLinks } from './bare-links.js';
 import DOMPurify from 'dompurify';
 import Vditor from 'vditor';
 import { icon } from '../core/icons.js';
@@ -37,8 +38,8 @@ function codeBlock(pre, code) {
   frame.append(header, pre);
 }
 
-export async function renderReading(page, text, cdn, theme, resolveImage, current) {
-  const html = await Vditor.md2html(text, { cdn, markdown: { toc: true, sanitize: true, footnotes: true } });
+export async function renderReading(page, text, cdn, theme, resolveImage, current, signal) {
+  const html = await Vditor.md2html(text, { cdn, markdown: { gfmAutoLink: false, toc: true, sanitize: true, footnotes: true } });
   if (!current()) return;
   page.innerHTML = DOMPurify.sanitize(html, {
     ALLOWED_TAGS: 'a abbr b blockquote br code del details div em h1 h2 h3 h4 h5 h6 hr i img input ins kbd li mark ol p pre s small span strong sub summary sup table tbody td th thead tr ul'.split(' '),
@@ -49,6 +50,7 @@ export async function renderReading(page, text, cdn, theme, resolveImage, curren
     if (item.type !== 'checkbox') item.remove();
     else item.disabled = true;
   }
+  decorateBareLinks(page, true);
   decorateMarkdownBlocks(page);
   for (const img of page.querySelectorAll('img')) {
     const path = img.getAttribute('src');
@@ -78,5 +80,5 @@ export async function renderReading(page, text, cdn, theme, resolveImage, curren
   }
   Vditor.highlightRender({ enable: true, defaultLang: '', style: theme[2] }, page, cdn);
   Vditor.mathRender(page, { cdn, math: { engine: 'KaTeX' } });
-  await hydrateMermaid(page, current);
+  hydrateMermaid(page, current, signal);
 }

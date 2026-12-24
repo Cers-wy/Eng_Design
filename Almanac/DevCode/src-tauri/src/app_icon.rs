@@ -153,7 +153,7 @@ pub async fn load_app_icon(window: tauri::WebviewWindow) -> Result<Response> {
 pub async fn set_app_icon(window: tauri::WebviewWindow, rgba: Option<String>) -> Result<()> {
     let file = path(&window)?;
     let data = if let Some(input) = rgba {
-        if input.len() != ((PIXELS + 2) / 3) * 4 {
+        if input.len() != PIXELS.div_ceil(3) * 4 {
             return Err("图标像素尺寸不正确。".into());
         }
         let bytes = STANDARD.decode(input).map_err(error)?;

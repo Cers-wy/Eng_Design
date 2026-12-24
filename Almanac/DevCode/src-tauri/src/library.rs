@@ -16,8 +16,8 @@ use std::{
 };
 use tauri::Manager;
 
-pub const DATABASE: &str = "数据库/业务数据.engsqlite";
-const PREVIOUS_DATABASE: &str = "数据库/业务数据.sqlite";
+pub const DATABASE: &str = "数据库/业务数据.sqlite";
+const PREVIOUS_DATABASE: &str = "数据库/业务数据.engsqlite";
 pub const INDEX: &str = ".engdesign-files.json";
 pub struct Location(pub PathBuf);
 type Manifest = BTreeMap<PathBuf, String>;
@@ -158,18 +158,11 @@ struct Mirror<'a> {
     base: &'a Path,
     old: Manifest,
     next: Manifest,
-    managed: bool,
 }
 impl Mirror<'_> {
     fn put(&mut self, relative: PathBuf, data: &[u8]) -> Result<()> {
-        let relative = if self.managed { crate::file_formats::storage_path(&relative) } else { relative };
-        self.put_standard(relative, data)
-    }
-
-    // Keep Markdown image references directly usable in standard Markdown readers.
-    fn put_standard(&mut self, relative: PathBuf, data: &[u8]) -> Result<()> {
         if self.next.contains_key(&relative) {
-            return Err(format!("文件格式映射后路径冲突：{}", relative.display()));
+            return Err(format!("文件路径冲突：{}", relative.display()));
         }
         let parent = directory(self.base, relative.parent().ok_or("路径无效")?)?;
         let path = parent.join(safe_part(
@@ -232,7 +225,6 @@ pub fn refresh(store: &Store, all: bool) -> Result<()> {
         base,
         old,
         next: Manifest::new(),
-        managed: crate::file_formats::uses_managed_names(&store.path),
     };
     if changed("文档") || edited {
         folders(db)?;
@@ -266,12 +258,11 @@ pub fn refresh(store: &Store, all: bool) -> Result<()> {
             while let Some(image) = images.next().map_err(error)? {
                 i += 1;
                 let name: String = image.get(0).map_err(error)?;
-                let standard_name = crate::file_formats::standard_name(&name);
-                let ext = standard_name.rsplit('.').next().unwrap();
+                let ext = name.rsplit('.').next().unwrap();
                 let relative = format!("{code}-图片/图片{i:03}.{}", safe_part(ext)?);
                 body = body.replace(&format!("almanac-images-{id}/{name}"), &relative);
                 if changed("文档") {
-                    m.put_standard(
+                    m.put(
                         dir.join(relative),
                         image.get_ref(1).map_err(error)?.as_bytes().map_err(error)?,
                     )?;
@@ -360,9 +351,9 @@ fn prepare(base: &Path) -> Result<()> {
     Ok(())
 }
 fn copy_local(from: &Path, to: &Path) -> Result<()> {
-    let managed_src = from.join("before-restore.engsqlite");
-    let src = if regular(&managed_src)? { managed_src } else { from.join("before-restore.sqlite") };
-    let target = to.join("before-restore.engsqlite");
+    let backup = from.join("before-restore.sqlite");
+    let src = if regular(&backup)? { backup } else { from.join("before-restore.engsqlite") };
+    let target = to.join("before-restore.sqlite");
     if regular(&src)? && !regular(&target)? {
         let mut file = tempfile::NamedTempFile::new_in(to).map_err(error)?;
         std::io::copy(&mut fs::File::open(src).map_err(error)?, file.as_file_mut())
@@ -438,7 +429,7 @@ fn upgrade(legacy: &Path, path: &Path, archive: bool) -> Result<()> {
     let parent = path.parent().ok_or("数据库目录无效")?;
     let stage = tempfile::tempdir_in(parent).map_err(error)?;
     let candidate = stage.path().join("业务数据.sqlite");
-    let backup = parent.join("升级前备份.engsqlite");
+    let backup = parent.join("升级前备份.sqlite");
     if archive && regular(&backup)? {
         return Err("已有升级前备份，请先核对并移走".into());
     }
@@ -456,7 +447,7 @@ fn upgrade(legacy: &Path, path: &Path, archive: bool) -> Result<()> {
             return Err("迁移前后记录、关联或附件不一致，已停止升级".into());
         }
         let report:String=db.query_row("SELECT json_object('说明','缺少创建时间的历史记录按迁移月份编号','迁移前后业务内容校验',?1,'记录数',(SELECT count(*) FROM records),'附件数',(SELECT count(*) FROM files),'文档关联数',(SELECT count(*) FROM document_groups),'编号映射',json_group_array(json_object('ID',entity,'原编号',legacy,'编号',code))) FROM business_numbers",[&before],|r|r.get(0)).map_err(error)?;
-        atomic(&parent.join("迁移核对.engjson"), report.as_bytes())?;
+        atomic(&parent.join("迁移核对.json"), report.as_bytes())?;
         db.execute_batch("PRAGMA journal_mode=DELETE;")
             .map_err(error)?;
     }
@@ -480,6 +471,23 @@ fn upgrade(legacy: &Path, path: &Path, archive: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// MCP must never migrate a library or choose between competing databases.
+pub fn mcp_database(base: &Path) -> Result<PathBuf> {
+    let path = base.join(DATABASE);
+    let current = regular(&path)?;
+    if regular(&base.join(PREVIOUS_DATABASE))? || regular(&base.join("数据库/almanac.sqlite"))? {
+        return Err(if current {
+            "新旧数据库同时存在，请先核对并移走旧库".into()
+        } else {
+            "请先启动新版 EngDesign 完成资料库升级，再连接 MCP".into()
+        });
+    }
+    if !current {
+        return Err("找不到资料库数据库，请检查保存位置".into());
+    }
+    Ok(path)
 }
 
 pub fn start(config: &Path, default: PathBuf) -> Result<Store> {
@@ -621,20 +629,75 @@ pub async fn move_library(app: tauri::AppHandle, folder: PathBuf) -> Result<Path
 mod tests {
     use super::*;
     #[test]
-    fn arbitrary_attachment_formats_round_trip_without_double_prefix_or_byte_changes() {
+    fn migration_recovers_committed_wal_and_preserves_external_edits_on_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config");
+        let base = temp.path().join("data");
+        fs::create_dir_all(&base).unwrap();
+        prepare(&base).unwrap();
+        let old_path = base.join(PREVIOUS_DATABASE);
+        // Snapshot an idle writer with committed rows still in WAL, as after abrupt exit.
+        let old = Store::open(temp.path().join("source/db/old.sqlite")).unwrap();
+        old.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint=0;").unwrap();
+        old.db.execute("INSERT INTO documents(id,name,markdown) VALUES('d','稿件.md','已提交')", []).unwrap();
+        fs::copy(&old.path, &old_path).unwrap();
+        fs::copy(old.path.with_extension("sqlite-wal"), old_path.with_extension("engsqlite-wal")).unwrap();
+        drop(old);
+        let relative = PathBuf::from("文档/PRD/未分组/稿件.engmd");
+        let external = base.join(&relative);
+        fs::create_dir_all(external.parent().unwrap()).unwrap();
+        fs::write(&external, "外部修改").unwrap();
+        let manifest = Manifest::from([(relative, digest("已提交".as_bytes()))]);
+        atomic(&base.join(INDEX), &serde_json::to_vec(&manifest).unwrap()).unwrap();
+        for _ in 0..3 {
+            let store = start(&config, base.clone()).unwrap();
+            verify(&store.db).unwrap();
+            assert!(store.mirror_warning.is_none());
+            assert_eq!(fs::read_to_string(&external).unwrap(), "外部修改");
+            assert_eq!(fs::read_to_string(external.with_extension("md")).unwrap(), "已提交");
+            assert!(!old_path.exists());
+            assert!(!old_path.with_extension("engsqlite-wal").exists());
+        }
+    }
+
+    #[test]
+    fn mcp_refuses_missing_unmigrated_and_ambiguous_databases() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        assert!(mcp_database(base).is_err());
+        prepare(base).unwrap();
+        let previous = base.join(PREVIOUS_DATABASE);
+        fs::write(&previous, b"old").unwrap();
+        assert!(mcp_database(base).unwrap_err().contains("升级"));
+        let path = base.join(DATABASE);
+        assert!(!path.exists());
+        fs::write(&path, b"new").unwrap();
+        assert!(mcp_database(base).unwrap_err().contains("同时存在"));
+        assert!(start(&base.join("config"), base.to_owned()).is_err());
+        assert_eq!(fs::read(&previous).unwrap(), b"old");
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        fs::remove_file(previous).unwrap();
+        assert_eq!(mcp_database(base).unwrap(), path);
+        fs::write(base.join("数据库/almanac.sqlite"), b"legacy").unwrap();
+        assert!(mcp_database(base).is_err());
+    }
+
+    #[test]
+    fn arbitrary_attachment_formats_round_trip_without_suffix_or_byte_changes() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().join("data");
         let config = tmp.path().join("config");
         let mut store = start(&config, base.clone()).unwrap();
         let fixtures = [
-            ("drawing.dwg", "drawing.engdwg", b"DWG arbitrary bytes".as_slice()),
-            ("model.engstep", "model.engstep", b"STEP arbitrary bytes".as_slice()),
-            ("dataset.custom42", "dataset.engcustom42", b"\x00\xff\x01".as_slice()),
-            ("archive.tar.bz2", "archive.tar.engbz2", b"BZh example".as_slice()),
-            ("ordinary.png", "ordinary.engpng", b"\x89PNG\r\n\x1a\nfixture".as_slice()),
+            ("drawing.dwg", b"DWG arbitrary bytes".as_slice()),
+            ("file.engine", b"raw".as_slice()),
+            ("model.engstep", b"STEP arbitrary bytes".as_slice()),
+            ("dataset.custom42", b"\x00\xff\x01".as_slice()),
+            ("archive.tar.bz2", b"BZh example".as_slice()),
+            ("ordinary.PNG", b"\x89PNG\r\n\x1a\nfixture".as_slice()),
         ];
         let mut paths = Vec::new();
-        for (source, _, bytes) in fixtures {
+        for (source, bytes) in fixtures {
             let path = tmp.path().join(source);
             fs::write(&path, bytes).unwrap();
             paths.push(path);
@@ -649,11 +712,11 @@ mod tests {
         refresh(&store, false).unwrap();
         let folder = fs::read_dir(base.join("任务/未分组")).unwrap()
             .next().unwrap().unwrap().path();
-        for (source, managed, bytes) in fixtures {
-            let stored = folder.join(managed);
+        for (source, bytes) in fixtures {
+            let stored = folder.join(source);
             assert_eq!(fs::read(&stored).unwrap(), bytes);
             let imported = crate::store::read_file(&stored, false).unwrap();
-            assert_eq!(imported.name, crate::file_formats::standard_name(source));
+            assert_eq!(imported.name, source);
             assert_eq!(imported.data, bytes);
             let from_db: Vec<u8> = store.db.query_row(
                 "SELECT data FROM files WHERE owner=?1 AND name=?2",
@@ -679,32 +742,38 @@ mod tests {
         old.db.execute("INSERT INTO document_assets(document,name,data) VALUES('d',?1,?2)", params![imported.name, imported.data]).unwrap();
         refresh(&old, true).unwrap();
         let dir = base.join("文档/PRD/未分组");
-        assert_eq!(fs::read_to_string(dir.join("说明.md")).unwrap(), markdown);
+        let doc = dir.join("说明.md");
+        let legacy_doc = dir.join("说明.engmd");
+        fs::rename(&doc, &legacy_doc).unwrap();
+        let mut manifest: Manifest = serde_json::from_slice(&fs::read(base.join(INDEX)).unwrap()).unwrap();
+        let hash = manifest.remove(doc.strip_prefix(&base).unwrap()).unwrap();
+        manifest.insert(legacy_doc.strip_prefix(&base).unwrap().to_owned(), hash);
+        atomic(&base.join(INDEX), &serde_json::to_vec(&manifest).unwrap()).unwrap();
         drop(old);
 
         let store = start(&config, base.clone()).unwrap();
         assert_eq!(store.path, base.canonicalize().unwrap().join(DATABASE));
         assert!(!previous.exists());
-        assert!(!dir.join("说明.md").exists());
-        assert_eq!(fs::read_to_string(dir.join("说明.engmd")).unwrap(), markdown);
+        assert!(!dir.join("说明.engmd").exists());
+        assert_eq!(fs::read_to_string(dir.join("说明.md")).unwrap(), markdown);
         let image_dir = fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).find(|e| e.path().is_dir()).unwrap().path();
         assert_eq!(fs::read(image_dir.join("图片001.PNG")).unwrap(), png);
         assert!(!image_dir.join("图片001.engpng").exists());
         assert_eq!(fs::read(&source).unwrap(), png);
         let stored: Vec<u8> = store.db.query_row("SELECT data FROM document_assets WHERE document='d'", [], |r| r.get(0)).unwrap();
         assert_eq!(stored, png);
-        store.db.execute("INSERT INTO documents(id,name,markdown) VALUES('new','新文档.md','new text\n![](almanac-images-new/upload.png)')", []).unwrap();
-        let aliased = tmp.path().join("upload.engpng");
-        fs::write(&aliased, png).unwrap();
-        let imported = crate::store::read_file(&aliased, true).unwrap();
-        assert_eq!(imported.name, "upload.png");
+        store.db.execute("INSERT INTO documents(id,name,markdown) VALUES('new','新文档.md','new text\n![](almanac-images-new/new.png)')", []).unwrap();
+        let upload = tmp.path().join("new.png");
+        fs::write(&upload, png).unwrap();
+        let imported = crate::store::read_file(&upload, true).unwrap();
+        assert_eq!(imported.name, "new.png");
         store.db.execute("INSERT INTO document_assets(document,name,data) VALUES('new',?1,?2)", params![imported.name, imported.data]).unwrap();
         refresh(&store, false).unwrap();
         let code: String = store.db.query_row("SELECT code FROM business_numbers WHERE entity='new' AND prefix='DO'", [], |r| r.get(0)).unwrap();
         let standard_relative = format!("{code}-图片/图片001.png");
         let image = dir.join(&standard_relative);
         assert_eq!(fs::read(&image).unwrap(), png);
-        assert_eq!(fs::read_to_string(dir.join("新文档.engmd")).unwrap(), format!("new text\n![]({standard_relative})"));
+        assert_eq!(fs::read_to_string(dir.join("新文档.md")).unwrap(), format!("new text\n![]({standard_relative})"));
 
         // Simulate the preceding development version's mapped image plus manifest.
         let previous_image = image.with_extension("engpng");
@@ -742,8 +811,8 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("PR"));
-        assert!(base.join("数据库/升级前备份.engsqlite").is_file());
-        assert!(fs::read_to_string(base.join("数据库/迁移核对.engjson"))
+        assert!(base.join("数据库/升级前备份.sqlite").is_file());
+        assert!(fs::read_to_string(base.join("数据库/迁移核对.json"))
             .unwrap()
             .contains("PJ-0"));
         let folder = fs::read_dir(base.join("任务/示例"))
@@ -752,9 +821,9 @@ mod tests {
             .unwrap()
             .unwrap()
             .path();
-        assert_eq!(fs::read(folder.join("报价 (2).engpdf")).unwrap(), [2]);
+        assert_eq!(fs::read(folder.join("报价 (2).pdf")).unwrap(), [2]);
         drop(next);
-        fs::copy(base.join("数据库/升级前备份.engsqlite"), path).unwrap();
+        fs::copy(base.join("数据库/升级前备份.sqlite"), path).unwrap();
         assert!(start(&config, base).err().unwrap().contains("同时存在"));
     }
 
@@ -788,14 +857,14 @@ mod tests {
         let store = start(&config, default.clone()).unwrap();
         assert_eq!(root(&store), target.canonicalize().unwrap());
         for (file, contents) in [
-            ("文档/PRD/首个项目/说明.engmd", "Updated"),
-            ("文档/会议纪要/2026-12-14 例会.engmd", "测试"),
+            ("文档/PRD/首个项目/说明.md", "Updated"),
+            ("文档/会议纪要/2026-12-14 例会.md", "测试"),
         ] {
             assert_eq!(fs::read_to_string(target.join(file)).unwrap(), contents);
         }
         for (base, owner, file) in [
-            ("附件/未分组", "新名称 (PR", "test.engtxt"),
-            ("原型/未分组", "界面 (YX", "assets/main.engjs"),
+            ("附件/未分组", "新名称 (PR", "test.txt"),
+            ("原型/未分组", "界面 (YX", "assets/main.js"),
         ] {
             let dir = fs::read_dir(target.join(base))
                 .unwrap()
@@ -820,7 +889,7 @@ mod tests {
             .unwrap();
         refresh(&store, false).unwrap();
         assert_eq!(
-            fs::read_to_string(target.join("文档/PRD/首个项目/说明.engmd")).unwrap(),
+            fs::read_to_string(target.join("文档/PRD/首个项目/说明.md")).unwrap(),
             "Round two"
         );
         store
@@ -828,7 +897,7 @@ mod tests {
             .execute("DELETE FROM documents WHERE id='e'", [])
             .unwrap();
         refresh(&store, false).unwrap();
-        assert!(!target.join("文档/会议纪要/2026-12-14 例会.engmd").exists());
+        assert!(!target.join("文档/会议纪要/2026-12-14 例会.md").exists());
     }
     #[test]
     fn refuses_overlap_nonempty_and_external_overwrites() {
@@ -849,7 +918,7 @@ mod tests {
             )
             .unwrap();
         refresh(&store, false).unwrap();
-        let file = default.join("文档/PRD/未分组/说明.engmd");
+        let file = default.join("文档/PRD/未分组/说明.md");
         fs::write(&file, "external").unwrap();
         assert!(refresh(&store, true).is_err());
         assert_eq!(fs::read_to_string(file).unwrap(), "external");

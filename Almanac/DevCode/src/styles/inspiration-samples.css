@@ -33,7 +33,7 @@
 .td-example .td-tabs-line .active::after { content: ""; position: absolute; inset: auto 20px 0; height: 3px; background: var(--td-primary); }
 .td-example .td-table { width: 100%; border-collapse: collapse; background: var(--td-white); white-space: nowrap; }
 .td-example .td-table :is(th, td) { height: 32px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--td-border); text-align: start; }
-.td-example .td-table th { border-top: 1px solid var(--td-border); border-inline-end: 1px solid var(--td-border); color: var(--td-secondary); font-weight: 600; }
+.td-example .td-table th { background: var(--td-white); border-top: 1px solid var(--td-border); border-inline-end: 1px solid var(--td-border); color: var(--td-secondary); font-weight: 600; }
 .td-example .td-tabs-line + .td-table th { border-top: 0; }
 .td-example .td-table th:last-child { border-inline-end: 0; }
 .td-example .td-table .td-check-cell { width: 46px; }

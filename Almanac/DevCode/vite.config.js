@@ -19,7 +19,8 @@ for (const dir of ['js', 'css', 'images']) {
   for (const file of readdirSync(join(vditor, dir), { recursive: true, withFileTypes: true })) {
     if (!file.isFile()) continue;
     const path = join(file.parentPath, file.name);
-    assets.set('vditor/dist/' + path.slice(vditor.length + 1).replaceAll('\\', '/'), path);
+    const relative = path.slice(vditor.length + 1).replaceAll('\\', '/');
+    if (relative !== 'js/mermaid/mermaid.min.js') assets.set('vditor/dist/' + relative, path);
   }
 }
 
@@ -64,9 +65,9 @@ function buildScopedLegacyCss() {
   return `${keyframes.join('\n')}\n:where(.almanac-view, #modal.almanac-dialog, .picker, .filter-popover) {\n${nested}\n}`;
 }
 
-const releaseVditorResize = {
+const vditorIntegration = {
   // Vditor 3.11.2 unbinds the handler but keeps the last editor in its closure.
-  name: 'release-vditor-resize',
+  name: 'vditor-integration',
   enforce: 'pre',
   transform(code, id) {
     if (!id.replaceAll('\\', '/').endsWith('/vditor/dist/index.js')) return;
@@ -74,12 +75,22 @@ const releaseVditorResize = {
     if (code.split(unbind).length !== 2) {
       this.error('Review Vditor UIUnbindListener after upgrading the dependency');
     }
-    return code.replace(unbind, unbind + ' resizeCb = undefined;');
+    // Internal IR calls close over this function, so changing the exported
+    // static method alone would still request Vditor's second Mermaid bundle.
+    const start = code.indexOf('var mermaidRender = function (element, cdn, theme) {');
+    const end = code.indexOf('\n};', start);
+    if (start < 0 || end < 0 || !code.slice(start, end).includes('vditorMermaidScript') ||
+        !code.includes('Vditor.mermaidRender = mermaidRender')) {
+      this.error('Review Vditor Mermaid adapter after upgrading the dependency');
+    }
+    const hook = 'var mermaidRender = function (element, cdn, theme) { return mermaidRender.render(element, theme);';
+    return (code.slice(0, start) + hook + code.slice(end))
+      .replace(unbind, unbind + ' resizeCb = undefined;');
   },
 };
 
 export default defineConfig({
-  optimizeDeps: { rolldownOptions: { plugins: [releaseVditorResize] } },
+  optimizeDeps: { rolldownOptions: { plugins: [vditorIntegration] } },
   define: {
     __ALMANAC_LOCAL_OCR__: JSON.stringify(localOcr),
     __ALMANAC_VERSION__: JSON.stringify(manifest.version),
@@ -94,7 +105,7 @@ export default defineConfig({
     target: 'es2022', reportCompressedSize: false,
     rolldownOptions: { input: ['index.html', 'editor.html'] },
   },
-  plugins: [releaseVditorResize, {
+  plugins: [vditorIntegration, {
     name: 'scoped-legacy-css',
     resolveId(id) {
       if (id === 'virtual:scoped-legacy.css') return '\0virtual:scoped-legacy.css';

@@ -2219,13 +2219,13 @@ body:has(#modal[open].nonmodal-drawer) .detail-drawer {
   initial-value: 208px;
 }
 
-#app {
-  --shell-rail: var(--sidebar-width);
-  background: radial-gradient(ellipse at left top,
+:root {
+  --shell-backdrop: radial-gradient(ellipse at left top,
     color-mix(in srgb, var(--bg-canvas) 94%, var(--accent-indigo) 6%) 0%,
     color-mix(in srgb, var(--bg-canvas) 35%, var(--bg-surface)) 38%,
     var(--bg-surface) 78%);
 }
+#app { --shell-rail: var(--sidebar-width); background: var(--shell-backdrop); }
 #app.sidebar-collapsed { --shell-rail: var(--sidebar-collapsed); }
 #app :is(.shell-topbar, .sidebar, .work-frame, .location-bar, .workspace-body, .main-canvas) {
   background: transparent;

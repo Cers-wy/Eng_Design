@@ -1,6 +1,6 @@
 import defaultIcon from '../src-tauri/icons/icon.png';
 import { call } from './core/api.js';
-import { compatibleExtensions, extension } from './core/file-formats.js';
+import { extension } from './core/file-formats.js';
 import { button, esc, problemText } from './core/ui.js';
 
 const SIDE = 256;
@@ -62,7 +62,7 @@ export function appearanceIcon() {
         <img class="appearance-icon-preview" data-icon-preview src="${esc(shown)}" alt="当前应用图标" width="32" height="32">
         ${button('settings-icon-choose', '更换图标', 'folder-open', { text: true, plain: true, className: 'appearance-icon-choose', disabled: busy })}
         ${button('settings-icon-default', '恢复默认', 'reset', { text: true, plain: true, quiet: true, disabled: busy || !custom })}
-        <input type="file" data-icon-input accept="${compatibleExtensions(['png', 'jpg', 'jpeg', 'webp']).map(ext => '.' + ext).join(',')},image/png,image/jpeg,image/webp" hidden>
+        <input type="file" data-icon-input accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden>
       </div>
     </div>`;
   }

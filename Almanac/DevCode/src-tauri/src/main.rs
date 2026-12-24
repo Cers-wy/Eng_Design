@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai_access;
+mod inspirations;
 mod app_icon;
 #[cfg(target_os = "windows")]
 mod app_icon_windows;
@@ -495,6 +496,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         document_editor::editor_message,
         ai_access::ai_connection,
+        inspirations::inspiration,
         library::data_folder,
         library::move_library,
         development_build,

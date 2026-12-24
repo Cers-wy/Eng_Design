@@ -8,7 +8,7 @@ const light = () => document.documentElement.classList.contains('almanac-light')
 export function createIsolatedEditor(container, options) {
   const session = crypto.randomUUID();
   let revision = 1, sequence = 0, ready = false, closed = false, cursor;
-  let queue = [], lastLayout, transport = Promise.resolve();
+  let queue = [], lastLayout, lastBackdrop, transport = Promise.resolve();
   const waiting = new Map();
   const listeners = new AbortController();
   const startup = setTimeout(failed, 10000);
@@ -44,6 +44,15 @@ export function createIsolatedEditor(container, options) {
   function layout() {
     if (closed) return;
     const rect = container.getBoundingClientRect();
+    const shell = container.closest('#app')?.getBoundingClientRect();
+    if (shell) {
+      const backdrop = [shell.width, shell.height, shell.left - rect.left, shell.top - rect.top];
+      const signature = backdrop.join(',');
+      if (signature !== lastBackdrop) {
+        lastBackdrop = signature;
+        send('backdrop', ...backdrop);
+      }
+    }
     const modal = document.querySelector('dialog[open]');
     const menu = document.querySelector(':popover-open, .floating-menu');
     const box = [rect.x, rect.y, rect.width, rect.height, !!(modal || menu || container.closest('[inert]')), !!modal];
@@ -66,9 +75,12 @@ export function createIsolatedEditor(container, options) {
       if (kind === 'image') {
         result = await options.onImageData(data);
       } else {
-        const match = /^data:(image\/(?:jpeg|png|gif|webp));base64,/i.exec(data);
-        if (!match || data.length > 45 * 1024 * 1024) throw Error('无效的图片');
-        result = await options.onUploadImage(decodeImage(data));
+        const { url, name } = data;
+        if (typeof url !== 'string' || typeof name !== 'string') throw Error('无效的图片');
+        const match = /^data:(image\/(?:jpeg|png|gif|webp));base64,/i.exec(url);
+        if (!match || url.length > 45 * 1024 * 1024) throw Error('无效的图片');
+        const blob = decodeImage(url);
+        result = await options.onUploadImage(name ? new File([blob], name, { type: blob.type }) : blob);
       }
     } catch (error) {
       if (version === revision && !closed) options.onError(error.message);
@@ -89,6 +101,7 @@ export function createIsolatedEditor(container, options) {
     }
     if (version !== revision) return;
     switch (kind) {
+      case 'heading': options.onHeading?.(value); break;
       case 'input': options.onInput(value, extra ?? undefined); break;
       case 'flushed':
         cursor = extra;

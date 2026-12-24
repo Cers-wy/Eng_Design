@@ -5,7 +5,7 @@ import { createIsolatedEditor } from '../src/documents/isolated-editor.js';
 import { decodeImage } from '../src/documents/image-transfer.js';
 
 function setup(t) {
-  const messages = [], edits = [], errors = [];
+  const uploads = [], messages = [], edits = [], errors = [];
   const image = Promise.withResolvers();
   const view = new EventTarget();
   view.__TAURI_INTERNALS__ = {
@@ -31,6 +31,7 @@ function setup(t) {
     initialValue: 'A', live: true, reading: false,
     onInput: text => edits.push(text),
     onImageData: () => image.promise,
+    onUploadImage: file => { uploads.push(file); return "local"; },
     onFailure: () => errors.push('failed'),
     onError: error => errors.push(error),
   });
@@ -44,7 +45,7 @@ function setup(t) {
   });
   const receive = (...packet) => view.receiveDocumentMessage([messages[0][0], packet]);
   const sent = () => messages.filter(([, command]) => command === 'send').map(([, , packet]) => packet);
-  return { host, messages, image, receive, sent, edits, errors };
+  return { host, messages, image, receive, sent, edits, errors, uploads };
 }
 
 test('waits for ready, sends the draft first and only confirms matching flush requests', async t => {
@@ -102,4 +103,21 @@ test('image transfer preserves MIME type and binary bytes', async () => {
   const blob = decodeImage('data:image/png;base64,iVBORw==');
   assert.equal(blob.type, 'image/png');
   assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [137, 80, 78, 71]);
+});
+
+test('macOS editor retains named image suffixes and accepts unnamed clipboard data', async t => {
+  const { receive, uploads, errors } = setup(t);
+  await setImmediate();
+  receive('ready');
+  const url = 'data:image/jpeg;base64,/9j/';
+  for (const name of ['原图.JpEg', '图片.JPG', '']) receive('upload', 1, 12, { url, name });
+  await setImmediate();
+  assert.deepEqual(uploads.map(file => file.name), ['原图.JpEg', '图片.JPG', undefined]);
+  for (const file of uploads) {
+    assert.equal(file.type, 'image/jpeg');
+    assert.deepEqual([...new Uint8Array(await file.arrayBuffer())], [255, 216, 255]);
+  }
+  assert.deepEqual(errors, []);
+  receive('upload', 1, 13, { url: 'data:text/plain;base64,QQ==', name: 'fake.jpg' });
+  assert.deepEqual(errors, ['无效的图片']);
 });

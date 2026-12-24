@@ -1,3 +1,4 @@
+import { decorateBareLinks, hasBareLink } from './bare-links.js';
 import MarkdownIt from 'markdown-it';
 
 const referencesParser = new MarkdownIt();
@@ -76,7 +77,7 @@ export function decorateInlineHTML(root) {
   }
 }
 
-// Adapt only IR conversions that actually contain supported HTML or references.
+// Adapt IR conversions containing inline HTML, references or bare URLs.
 // The parser instance is scoped to this editor and disposed with it.
 export function installIRCompatibility(lute, root, markdown) {
   const render = lute.Md2VditorIRDOM.bind(lute);
@@ -86,12 +87,13 @@ export function installIRCompatibility(lute, root, markdown) {
   const hasReferences = value => /link-ref-defs-block|\]:/.test(value);
   const hasInline = value => value.includes('html-inline') && /&lt;\/?(?:mark|sub|sup)\b/i.test(value);
   function enhance(html, source) {
-    if (!hasReferences(html) && !hasInline(html)) return html;
+    if (!hasReferences(html) && !hasInline(html) && !hasBareLink(html)) return html;
     // The inert template prevents a second image/network load while adapting markup.
     const template = doc.createElement('template');
     template.innerHTML = html;
     if (hasReferences(html)) repairReferenceTitles(template.content, source);
     if (hasInline(html)) decorateInlineHTML(template.content);
+    if (hasBareLink(html)) decorateBareLinks(template.content);
     return template.innerHTML;
   }
   lute.Md2VditorIRDOM = value => enhance(render(value), value);
@@ -101,10 +103,11 @@ export function installIRCompatibility(lute, root, markdown) {
     const source = hasReferences(html) ? serialize(html) : '';
     return enhance(spin(html), source);
   };
-  const needsRepair = root.querySelector(referenceBlock + ',' + inlineMarker);
+  const needsRepair = hasBareLink(markdown) || root.querySelector(referenceBlock + ',' + inlineMarker);
   if (needsRepair) {
     repairReferenceTitles(root, markdown);
     decorateInlineHTML(root);
+    if (hasBareLink(markdown)) decorateBareLinks(root);
   }
   return Boolean(needsRepair);
 }

@@ -87,9 +87,11 @@ test('Vditor unbind releases the module callback in dev and production', async (
   const { readFileSync } = await import('node:fs');
   const { createRequire } = await import('node:module');
   const id = createRequire(import.meta.url).resolve('vditor');
-  const plugin = config.plugins.find(p => p.name === 'release-vditor-resize');
+  const plugin = config.plugins.find(p => p.name === 'vditor-integration');
   assert.ok(config.optimizeDeps.rolldownOptions.plugins.includes(plugin));
   const code = plugin.transform(readFileSync(id, 'utf8'), id);
   assert.match(code, /function UIUnbindListener\(\)\s*\{\s*window.removeEventListener\("resize", resizeCb\);\s*resizeCb = undefined;/);
+  assert.match(code, /mermaidRender.render\(element, theme\)/);
+  assert.doesNotMatch(code, /vditorMermaidScript/);
   assert.equal(plugin.transform('unchanged', '/src/index.js'), undefined);
 });

@@ -1,1 +1,6 @@
-body { display: flex; background: var(--bg-surface); }
+/* The macOS editor has its own WebView. Sample the same part of the
+   window gradient as the document pane underneath it. */
+body {
+  display: flex;
+  background: var(--bg-surface) var(--shell-backdrop) no-repeat;
+}

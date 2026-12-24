@@ -27,7 +27,7 @@ export function followAnchor(pane, anchor) {
 
 export function bindMarkdownLinks(container, open, signal) {
   const options = { capture: true, signal };
-  const selector = 'a[href], [data-type="a"] .vditor-ir__link, [data-type="a"] .vditor-ir__marker--link';
+  const selector = 'a[href], [data-md-url], [data-type="a"] .vditor-ir__link, [data-type="a"] .vditor-ir__marker--link';
   let handled;
 
   function activate(event, link) {
@@ -35,7 +35,7 @@ export function bindMarkdownLinks(container, open, signal) {
     event.stopPropagation();
     // A modified press can still be followed by contextmenu and click in WebKit.
     if (handled === link) return;
-    const href = link.getAttribute('href') ?? link.closest('[data-type="a"]')?.querySelector('.vditor-ir__marker--link')?.textContent;
+    const href = link.getAttribute('href') ?? link.getAttribute('data-md-url') ?? link.closest('[data-type="a"]')?.querySelector('.vditor-ir__marker--link')?.textContent;
     if (href) {
       handled = link;
       open(href);

@@ -4,6 +4,8 @@ import './styles/ai-access.css';
 
 const clients = { codex: 'Codex', antigravity: 'Antigravity' };
 const labels = {
+  list_inspirations: '查询灵感', read_inspiration: '读取灵感', create_inspiration: '新建灵感',
+  update_inspiration: '编辑灵感', delete_inspiration: '删除灵感', restore_inspiration: '恢复灵感',
   undone_append: '已撤销续写', list_projects: '查询项目', list_documents: '查询文档', read_document: '读取文档',
   create_document: '新建文档', append_document: '续写文档', replace_text: '修改文档',
   delivery_report: '检查进度', analyze_requirement: '分析需求', read_requirement: '读取需求',
@@ -80,10 +82,11 @@ export function connectAI(root, invoke = call, client = 'codex') {
     panel.innerHTML = `
       ${info.problem ? `<p role="alert">${esc(info.problem)}</p>` : ''}
       <form>
-        <p class="ai-summary">${g && !g.all_projects ? '当前仅授权部分项目。确认更新后将覆盖全部启用项目。' : '适用于全部启用项目，自动包含新项目。'}</p>
+        <p class="ai-summary">${g && !g.all_projects ? '当前仅授权部分项目。确认更新后将覆盖全部启用项目。' : '项目范围自动包含新增的启用项目。灵感按整个资料库授权。'}</p>
         <section><h3>访问范围</h3><div class="ai-options">
           ${check('kinds', 'DO', '需求文档', kinds.includes('DO'))}
           ${check('kinds', 'ME', '会议纪要', kinds.includes('ME'))}
+          ${check('inspirations', 'yes', '灵感与设计解析（全库）', g?.inspirations)}
           ${check('workflow', 'yes', '需求、任务与迭代', g?.workflow)}
         </div></section>
         <section><h3>操作权限</h3><div class="ai-options">
@@ -129,13 +132,13 @@ export function connectAI(root, invoke = call, client = 'codex') {
     const form = root.querySelector('form');
     const selection = () => {
       const data = new FormData(form);
-      return { kinds: data.getAll('kinds').join(','), workflow: data.has('workflow'), write: data.get('mode') === 'write' };
+      return { kinds: data.getAll('kinds').join(','), workflow: data.has('workflow'), inspirations: data.has('inspirations'), write: data.get('mode') === 'write' };
     };
     const update = () => {
       const s = selection();
-      form.querySelector('[type=submit]').disabled = (!s.kinds && !s.workflow) || !!info.problem;
+      form.querySelector('[type=submit]').disabled = (!s.kinds && !s.workflow && !s.inspirations) || !!info.problem;
       form.querySelector('[data-note]').textContent = s.write ?
-        '客户端可新建和修改所选内容。请先保存桌面草稿，避免同时编辑。' :
+        '客户端可新建和修改所选内容。' + (s.inspirations ? '灵感可移入回收站或恢复。' : '') :
         '客户端可读取所选内容，不能保存更改。';
     };
     form.onchange = update;
@@ -150,9 +153,10 @@ export function connectAI(root, invoke = call, client = 'codex') {
       const revoke = action === 'revoke';
       const s = selection();
       const scope = [s.kinds.includes('DO') && '需求文档', s.kinds.includes('ME') && '会议纪要', s.workflow && '需求、任务与迭代'].filter(Boolean).join('、');
+      const range = [scope && `全部启用项目中的${scope}（含以后新增项目）`, s.inspirations && '全库灵感与设计解析'].filter(Boolean).join('、');
       const title = revoke ? '撤销授权' : '确认授权';
       const body = revoke ? `移除 ${clients[client]} 中的 ${esc(info.entry)} 连接。下一次调用将被拒绝，已保存的内容保持不变。` :
-        `允许 ${clients[client]} ${s.write ? '读写' : '只读访问'}当前资料库全部启用项目中的${scope}，包括以后新增的项目。`;
+        `允许 ${clients[client]} ${s.write ? '读写' : '只读访问'}当前资料库的${range}。${s.write && s.inspirations ? '允许新建、编辑、删除及恢复灵感。' : ''}`;
       openModal(title, `<div style="overflow-wrap:anywhere"><p>${body}</p><p>${esc(info.root)}</p><p>将更新 ${esc(info.config)}</p></div>`, {
         compact: true, origin, actions: dialogButton('submit-modal', title, { primary: !revoke, danger: revoke }),
         async onSubmit(_, close) {

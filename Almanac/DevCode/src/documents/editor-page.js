@@ -43,13 +43,19 @@ function upload(file) {
   const current = revision;
   return new Promise(resolve => {
     const reader = new FileReader();
-    reader.onload = () => resolve(current === revision ? request('upload', reader.result) : '');
+    reader.onload = () => resolve(current === revision ? request('upload', { url: reader.result, name: file.name ?? '' }) : '');
     reader.onerror = () => { post('error', current, '无法读取图片'); resolve(''); };
     reader.readAsDataURL(file);
   });
 }
 
 window.receiveDocumentMessage = async ([kind, version, ...args]) => {
+  if (kind === 'backdrop') {
+    const [width, height, x, y] = args;
+    document.body.style.backgroundSize = `${width}px ${height}px`;
+    document.body.style.backgroundPosition = `${x}px ${y}px`;
+    return;
+  }
   if (kind === 'load') {
     revision = version;
     for (const resolve of requests.values()) resolve(null);
@@ -62,6 +68,7 @@ window.receiveDocumentMessage = async ([kind, version, ...args]) => {
     if (editor) editor.setValue(initialValue, live, reading, anchor);
     else editor = createLiveMarkdownEditor(container, {
       initialValue, live, reading, onResolveImage: resolveImage, onUploadImage: upload,
+      onHeading: index => post('heading', revision, index),
       onInput: (value, cursor) => post('input', revision, value, cursor ?? null),
       onError: error => post('error', revision, error),
       onOpenLink: href => post('link', revision, href),

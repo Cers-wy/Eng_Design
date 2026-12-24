@@ -1,3 +1,4 @@
+import { jumpToHeading, trackHeadings } from './heading-navigation.js';
 import { bindMarkdownLinks, followAnchor } from './links.js';
 import { destroyIR, releaseParser, retainParser } from './editor-lifetime.js';
 import { imageDestination, rawImage, rewriteImageLinks } from './image-reference.js';
@@ -13,7 +14,7 @@ export function createLiveMarkdownEditor(container, options) {
   let text = options.initialValue, live = options.live, instance, source, selection, pending = false;
   let reading = options.reading, page;
   let generation = 0, observer, listeners, focusWhenReady = false;
-  let revision = 0;
+  let revision = 0, pendingHeading;
   let previous, pristine = false;
   let imageReads = Promise.resolve();
   let queuedImageBytes = 0;
@@ -80,6 +81,13 @@ export function createLiveMarkdownEditor(container, options) {
     bindMarkdownLinks(container, options.onOpenLink, signal);
     function restore(element) {
       if (generation !== ticket) return;
+      if (element !== source && options.onHeading) trackHeadings(element, signal, options.onHeading);
+      if (pendingHeading) {
+        const target = pendingHeading;
+        pendingHeading = undefined;
+        try { jumpToHeading(element, target); } catch (error) { options.onError?.(error.message); }
+        return;
+      }
       if (anchor) {
         try { followAnchor(element, anchor); } catch (error) { options.onError?.(error.message); }
         return;
@@ -106,20 +114,25 @@ export function createLiveMarkdownEditor(container, options) {
     }
     // Opening the library or using plain source does not need Vditor or Lute.
     if (!reading && !live) return mountSource();
+    // Load the independent parser and renderer in parallel. Only a leading
+    // diagram fence warrants fetching Mermaid before layout is available.
+    const rendererReady = import('./document-renderer.js');
+    const parserReady = Promise.resolve().then(() => ticket === generation && retainParser(cdn)).catch(() => {
+      // Vditor can fall back to the same packaged script in the main page.
+    });
     let renderer;
     try {
-      renderer = await import('./document-renderer.js');
+      renderer = await rendererReady;
     } catch {
       if (ticket !== generation) return;
+      releaseParser();
       mountSource(reading);
       options.onError?.('Markdown 渲染组件加载失败，已显示原文');
       return;
     }
     if (ticket !== generation) return;
-    try { await retainParser(cdn); }
-    catch {
-      // Vditor can fall back to the same packaged script in the main page.
-    }
+    renderer.warmLeadingChart(text);
+    await parserReady;
     if (ticket !== generation) return;
     const { Vditor, renderReading } = renderer;
     if (reading) {
@@ -130,7 +143,7 @@ export function createLiveMarkdownEditor(container, options) {
       container.append(page);
       if (focusWhenReady) { focusWhenReady = false; focus(); }
       const target = page;
-      renderReading(target, text, cdn, theme(), options.onResolveImage, () => generation === ticket)
+      renderReading(target, text, cdn, theme(), options.onResolveImage, () => generation === ticket, signal)
         .then(() => restore(target)).catch(() => {
           if (generation !== ticket) return;
           target.textContent = text;
@@ -142,12 +155,13 @@ export function createLiveMarkdownEditor(container, options) {
     const element = document.createElement('div');
     container.append(element);
     const [style, content, code] = theme();
+    const charts = renderer.bindEditorCharts(container, signal);
     const editor = new Vditor(element, {
       cdn, lang: 'zh_CN', mode: 'ir', theme: style, value: text, icon: '',
       link: { isOpen: false }, toolbar: [], height: '100%', width: '100%', cache: { enable: false },
       resize: { enable: false }, counter: { enable: false },
       preview: { mode: 'editor', theme: { current: content, path: themePath },
-        markdown: { toc: true, sanitize: true, mathBlockPreview: true, codeBlockPreview: true },
+        markdown: { gfmAutoLink: false, toc: true, sanitize: true, mathBlockPreview: true, codeBlockPreview: true },
         math: { engine: 'KaTeX' }, hljs: { enable: true, style: code } },
       input(value) { if (ticket === generation) update(value); },
       upload: { handler: files => insertImages(files, ticket) },
@@ -161,6 +175,7 @@ export function createLiveMarkdownEditor(container, options) {
         refreshAllFolds(root);
         root.addEventListener('click', event => toggleFold(event, root), { signal, capture: true });
         observer = new MutationObserver(changes => {
+          if (changes.some(change => change.removedNodes.length)) charts.prune();
           if (changes.some(change => change.type !== 'characterData')) resolveImages();
           decorateMarkdownChanges(changes, root, getSelection());
           refreshChangedFolds(changes, root);
@@ -215,6 +230,22 @@ export function createLiveMarkdownEditor(container, options) {
     }).finally(() => { queuedImageBytes -= size; });
     return imageReads;
   }
+  // Vditor.setTheme changes the editor palette but leaves generated SVGs intact.
+  // Swap only the preview node so stale render promises cannot repaint the new theme.
+  function refreshCharts(editor, style) {
+    const root = editor.vditor.ir.element;
+    for (const chart of root.querySelectorAll('.vditor-ir__preview > .language-mermaid')) {
+      const panel = chart.parentElement;
+      const code = panel.previousElementSibling?.querySelector('code')?.textContent;
+      if (!code?.trim()) continue;
+      const next = chart.cloneNode(false);
+      next.removeAttribute('data-processed');
+      next.textContent = code;
+      chart.replaceWith(next);
+      editor.constructor.mermaidRender(panel, cdn, style);
+    }
+  }
+
   function scrollRatio() {
     const el = page || source || instance?.vditor.ir.element;
     return el ? el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight) : 0;
@@ -262,8 +293,14 @@ export function createLiveMarkdownEditor(container, options) {
       update(source.value);
     },
     getCursor: () => source?.selectionStart ?? text.length,
-    jump(anchor) { followAnchor(page || instance.vditor.ir.element, anchor); },
+    jump(anchor) {
+      if (typeof anchor !== 'object') return followAnchor(page || instance.vditor.ir.element, anchor);
+      const pane = source || page || instance?.vditor.ir.element;
+      if (!pane) { pendingHeading = anchor; return; }
+      jumpToHeading(pane, anchor);
+    },
     setValue(value, nextLive, nextReading, anchor) {
+      pendingHeading = undefined;
       const outgoing = text;
       revision++;
       imageLinks.clear();
@@ -315,7 +352,12 @@ export function createLiveMarkdownEditor(container, options) {
     refreshTheme() {
       previous = undefined;
       if (reading) mount(scrollRatio());
-      else instance?.setTheme(...theme(), themePath);
+      else if (instance) {
+        const palette = theme();
+        const changed = instance.vditor.options.theme !== palette[0];
+        instance.setTheme(...palette, themePath);
+        if (changed) refreshCharts(instance, palette[0]);
+      }
     },
     requestMeasure() { /* CSS flex sizing follows the document pane. */ },
   };

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { decorateBareLinks } from '../src/documents/bare-links.js';
+import { bindMarkdownLinks } from '../src/documents/links.js';
 import { installIRCompatibility, refreshAllFolds, refreshChangedFolds, toggleFold } from '../src/documents/ir-compatibility.js';
 
 // Exercise the same bundled Lute parser used by the Vditor IR and reading views.
@@ -143,4 +145,43 @@ test('nested folds retain independent visibility and respect explicitly open mar
   assert.equal(hidden().length, 1);
   click(starts[1]);
   assert.equal(hidden().length, 0);
+});
+
+test('bare URLs after Chinese punctuation stay clickable without rewriting Markdown', () => {
+  const parser = globalThis.Lute.New();
+  parser.SetGFMAutoLink(false);
+  const line = '- 裸链接自动识别：https://tauri.app/';
+  const source = line + '\n- 另见：https://example.org/a?b=1&c=2#d，后文';
+  const element = doc.createElement('div');
+  element.innerHTML = parser.Md2VditorIRDOM(source);
+  installIRCompatibility(parser, element, source);
+  for (const html of [element.innerHTML, parser.Md2VditorIRDOM(source), parser.SpinVditorIRDOM(element.innerHTML)]) {
+    element.innerHTML = html;
+    const links = [...element.querySelectorAll('[data-md-url]')];
+    assert.deepEqual(links.map(link => link.getAttribute('data-md-url')), ['https://tauri.app/', 'https://example.org/a?b=1&c=2#d']);
+    assert.equal(links[0].textContent, 'https://tauri.app/');
+    assert.equal(parser.VditorIRDOM2Md(html).trim(), source);
+  }
+});
+
+test('reading and editable bare links use the same destination and skip existing links and code', () => {
+  const parser = globalThis.Lute.New();
+  parser.SetGFMAutoLink(false);
+  const source = '裸链接自动识别：https://tauri.app/。 [https://label.org](https://dest.org) `https://code.org`\n\n```\nhttps://block.org\n```';
+  for (const reading of [true, false]) {
+    const element = doc.createElement('div');
+    element.innerHTML = reading ? parser.Md2HTML(source) : parser.Md2VditorIRDOM(source);
+    decorateBareLinks(element, reading);
+    decorateBareLinks(element, reading);
+    assert.equal(element.querySelectorAll('a,[data-md-url],[data-type="a"]').length, 2);
+    const target = element.querySelector('a,[data-md-url]');
+    const handlers = {}, opened = [];
+    bindMarkdownLinks({ addEventListener(type, fn) { handlers[type] = fn; } }, url => opened.push(url));
+    for (const key of ['metaKey', 'ctrlKey']) {
+      const event = { target, [key]: true, button: 0, detail: 1, preventDefault() {}, stopPropagation() {} };
+      handlers.mousedown(event);
+      handlers.click(event);
+    }
+    assert.deepEqual(opened, ['https://tauri.app/', 'https://tauri.app/']);
+  }
 });

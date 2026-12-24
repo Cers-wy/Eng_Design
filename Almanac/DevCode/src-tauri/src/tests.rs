@@ -419,6 +419,19 @@ fn workspace_snapshot_is_bounded_by_route() {
         "requirement",
         json!({"title":"assigned req","project":project,"version":"V1","description":long_desc}),
     );
+    for (scope, expected) in [
+        ("req-pool", 1), ("req-pool:search", 1),
+        ("req-pool-assigned", 1), ("req-pool-assigned:search", 1),
+        ("req-pool-all", 2), ("req-pool-all:search", 2),
+        ("task-calendar", 1), ("requirements", 2),
+    ] {
+        let snapshot = store.snapshot_scope(scope).unwrap();
+        let requirements: Vec<_> = snapshot["records"].as_array().unwrap().iter()
+            .filter(|row| row["kind"] == "requirement").collect();
+        assert_eq!(requirements.len(), expected, "{scope}");
+        assert_eq!(requirements.iter().any(|row| row["id"] == assigned_req),
+            !matches!(scope, "req-pool" | "req-pool:search"), "{scope}");
+    }
     let pool_snap = store.snapshot_scope("req-pool").unwrap();
     assert!(pool_snap["records"]
         .as_array()

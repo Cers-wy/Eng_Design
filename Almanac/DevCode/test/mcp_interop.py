@@ -14,7 +14,7 @@ import sys
 from contextlib import ExitStack
 
 exe, root = sys.argv[1:]
-db_path = (Path(root) / "数据库/业务数据.engsqlite").resolve()
+db_path = (Path(root) / "数据库/业务数据.sqlite").resolve()
 fixture = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)
 if set(fixture.execute("SELECT id FROM records WHERE kind='project'")) != {("p",), ("q",), ("private",)}:
     raise RuntimeError("仅允许在隔离模拟库中测试")
@@ -122,7 +122,46 @@ with ExitStack() as stack:
     assert len(enabled()) == 4
     assert not dynamic.call("tools/call", {"name":"list_documents","arguments":{
         "project":"PR2020010999","kind":"DO"}})["isError"]
+    assert dynamic.call("tools/call", {"name":"list_inspirations","arguments":{}})["isError"]
+
     grant.unlink()
+
+    # Library-wide inspirations must work without document and project permissions.
+    for writable in (False, True):
+        grant.write_text(json.dumps(dict(root=str(Path(root).resolve()), projects=[], all_projects=True,
+                                        kinds="", workflow=False, inspirations=True, write=writable, generation=str(writable))))
+        art = Rpc(stack, [exe, "--mcp", "--grant", str(grant)])
+        art.call("initialize", {"clientInfo": client_info, "capabilities": {}, "protocolVersion": "2025-06-18"})
+        art.call("notifications/initialized", {}, True)
+        def inspiration(name, fail=False, **data):
+            reply = art.call("tools/call", {"name":name, "arguments":data})
+            assert bool(reply.get("isError")) == fail, reply
+            if not fail:
+                return json.loads(reply["content"][0]["text"])
+        names = {t["name"] for t in art.call("tools/list", {})["tools"]}
+        assert len(names) == (6 if writable else 2)
+        inspiration("list_projects", True)
+        assert len(inspiration("list_inspirations")["items"]) == 8
+        original = inspiration("read_inspiration", id="list")
+        assert original["html"] and "## 配色" in original["analysis"]
+        fields = dict(title="测试", kind="组件", html="<button>确认</button>", analysis="## 说明")
+        if not writable:
+            inspiration("create_inspiration", True, **fields)
+            continue
+        inspiration("create_inspiration", True, kind="页面", title="空内容")
+        new = inspiration("create_inspiration", **fields)
+        key = dict(id=new["id"], revision=new["revision"])
+        edit = inspiration("update_inspiration", **key, analysis="更新后的说明")
+        inspiration("delete_inspiration", True, **key)
+        row = inspiration("read_inspiration", id=new["id"])
+        assert row["html"] == fields["html"] and row["analysis"] == "更新后的说明"
+        deleted = inspiration("delete_inspiration", id=row["id"], revision=edit["revision"])
+        assert len(inspiration("list_inspirations")["items"]) == 8
+        assert inspiration("list_inspirations", deleted=True)["items"][0]["id"] == row["id"]
+        inspiration("restore_inspiration", id=row["id"], revision=deleted["revision"])
+        assert len(inspiration("list_inspirations")["items"]) == 9
+        grant.unlink()
+        inspiration("list_inspirations", True)
 
     # Antigravity-compatible command/args, exercised via a second stdio process.
     config = {"mcpServers": {server: {"command": exe, "args": args}}}
@@ -178,9 +217,9 @@ with ExitStack() as stack:
     invoke(app, "append_document", dict(read, revision=edited["revision"], markdown="!", requestId="four"))
     assert invoke(peer, "read_document", read)["markdown"] == "# 修订\n甲\n甲!"
     managed_docs = Path(root) / "文档"
-    copies = list(managed_docs.rglob("验收.engmd"))
+    copies = list(managed_docs.rglob("验收.md"))
     assert len(copies) == 1 and copies[0].read_text(encoding="utf-8") == "# 修订\n甲\n甲!"
-    assert not list(managed_docs.rglob("验收.md")), "MCP writes must use managed Markdown names"
+    assert not list(managed_docs.rglob("验收.engmd")), "MCP writes must preserve Markdown extensions"
     invoke(peer, "read_document", dict(read, project=projects[1]["code"]), True)
     invoke(peer, "read_document", dict(read, kind="ME"), True)
     invoke(peer, "list_documents", dict(scope, project="private"), True)
@@ -195,7 +234,7 @@ with ExitStack() as stack:
     with db:
         db.execute("INSERT INTO document_assets VALUES (?,?,?)", (doc["id"], image, png))
         db.execute("UPDATE documents SET markdown=? WHERE id=?", (body, doc["id"]))
-        db.execute("INSERT INTO document_prototype_files VALUES (?,?,?)", (doc["id"], "assets/site.enghtml", b"<p>demo</p>"))
+        db.execute("INSERT INTO document_prototype_files VALUES (?,?,?)", (doc["id"], "assets/site.html", b"<p>demo</p>"))
     db.close()
     listing = invoke(app, "list_document_files", read)["files"]
     assert {f["name"] for f in listing} == {"验收.md", image, "site.html"}
@@ -206,7 +245,7 @@ with ExitStack() as stack:
     assert (Path(snapshot["directory"]) / asset).read_bytes() == png
     photo = invoke(peer, "read_document_file", dict(read, fileId="image:"+image))
     assert photo["mimeType"] == "image/png" and Path(photo["path"]).read_bytes() == png
-    html = invoke(peer, "read_document_file", dict(read, fileId="prototype:assets/site.enghtml"))
+    html = invoke(peer, "read_document_file", dict(read, fileId="prototype:assets/site.html"))
     assert Path(html["path"]).name == "site.html" and Path(html["path"]).read_bytes() == b"<p>demo</p>"
     invoke(peer, "read_document_file", dict(read, fileId="markdown", project=projects[1]["code"]), True)
     invoke(peer, "read_document_file", dict(read, fileId="markdown", kind="ME"), True)
@@ -272,13 +311,13 @@ with ExitStack() as stack:
         contents += b"xref\n0 4\n0000000000 65535 f \n" + b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
         return contents + f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
     fixtures = [
-        ("pdf", "报告.engpdf", "报告.pdf", "application/pdf", pdf_fixture()),
-        ("word", "报告.engdocx", "报告.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", office_package("word")),
-        ("excel", "数据.engxlsx", "数据.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", office_package("excel")),
-        ("png", "图像.engpng", "图像.png", "image/png", png),
-        ("text", "notes.ENGTXT", "notes.txt", "text/plain", "原始内容".encode()),
-        ("zip", "archive.tar.enggz", "archive.tar.gz", "application/gzip", b"fixture"),
-        ("custom", "模型.engcustom42", "模型.custom42", "application/octet-stream", bytes(range(256))),
+        ("pdf", "报告.pdf", "报告.pdf", "application/pdf", pdf_fixture()),
+        ("word", "报告.docx", "报告.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", office_package("word")),
+        ("excel", "数据.xlsx", "数据.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", office_package("excel")),
+        ("png", "图像.png", "图像.png", "image/png", png),
+        ("text", "notes.txt", "notes.txt", "text/plain", "原始内容".encode()),
+        ("zip", "archive.tar.gz", "archive.tar.gz", "application/gzip", b"fixture"),
+        ("custom", "模型.engcustom42", "模型.engcustom42", "application/octet-stream", bytes(range(256))),
         ("legacy", "legacy.PDF", "legacy.PDF", "application/pdf", b"%PDF-1.4"),
         ("bare", "README", "README", "application/octet-stream", b"README"),
     ]
@@ -288,7 +327,7 @@ with ExitStack() as stack:
         task_id = db.execute("SELECT entity FROM business_numbers WHERE code=?", (task,)).fetchone()[0]
         for fid, raw, _, _, payload in fixtures:
             db.execute("INSERT INTO files(id,owner,name,data) VALUES(?,?,?,?)", (fid, req_id, raw, payload))
-        db.execute("INSERT INTO files(id,owner,name,data) VALUES(?,?,?,?)", ("task-file", task_id, "task.engtxt", b"task"))
+        db.execute("INSERT INTO files(id,owner,name,data) VALUES(?,?,?,?)", ("task-file", task_id, "task.txt", b"task"))
     db.close()
     listing = invoke(app, "list_record_files", dict(work, record=req))["files"]
     assert {f["name"] for f in listing} == {f[2] for f in fixtures}
@@ -333,9 +372,9 @@ with ExitStack() as stack:
     db = sqlite3.connect(db_path)
     with db:
         db.execute("INSERT INTO files(id,owner,name,data) VALUES(?,?,?,zeroblob(?))",
-                   ("max-file", req_id, "large.engbin", 32*1024*1024))
+                   ("max-file", req_id, "large.bin", 32*1024*1024))
         db.execute("INSERT INTO files(id,owner,name,data) VALUES(?,?,?,zeroblob(?))",
-                   ("too-large", req_id, "too-large.engbin", 32*1024*1024+1))
+                   ("too-large", req_id, "too-large.bin", 32*1024*1024+1))
     db.close()
     t = time.perf_counter()
     large = invoke(peer, "read_record_file", dict(work, record=req, fileId="max-file"))

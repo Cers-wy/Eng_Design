@@ -5,6 +5,18 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 use std::{cell::RefCell, io::BufRead, path::PathBuf};
 
+fn protocol_version(requested: &Value) -> &str {
+    requested
+        .as_str()
+        .filter(|v| {
+            matches!(
+                *v,
+                "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
+            )
+        })
+        .unwrap_or("2025-06-18")
+}
+
 #[derive(Clone)]
 struct Scope {
     path: PathBuf,
@@ -152,9 +164,7 @@ impl Scope {
             (id, true)
         } else {
             let (id, title, body, original, group) = if name == "create_document" {
-                let requested = documents::document_name(field(a, "name")?)?;
-                let standard = crate::file_formats::standard_name(requested);
-                let title = if matches!(crate::file_formats::extension(std::path::Path::new(requested)).as_str(), "md" | "markdown") { &standard } else { requested };
+                let title = documents::document_name(field(a, "name")?)?;
                 let filename = documents::markdown_copy_name(title).to_lowercase();
                 let list = self.query(&tx, None)?;
                 if let Some(version) = a.get("iteration") {
@@ -222,24 +232,21 @@ impl Scope {
     }
 }
 
-// Present standard names without changing the internal revision or saved draft
-// metadata (legacy alias names still participate in conflict checks).
 fn public_documents(mut value: Value) -> Value {
     fn present(doc: &mut Value) {
         if let Some(name) = doc["name"].as_str() {
             let filename = documents::markdown_copy_name(name);
-            let standard = crate::file_formats::standard_name(name);
-            doc["name"] = json!(standard);
             doc["filename"] = json!(filename);
             doc["mimeType"] = json!("text/markdown");
         }
-        if let Some(path) = doc["prototype"].as_str() {
-            doc["prototype"] = json!(crate::file_formats::standard_name(path));
-        }
     }
     if let Some(list) = value.get_mut("documents").and_then(Value::as_array_mut) {
-        for doc in list { present(doc); }
-    } else { present(&mut value); }
+        for doc in list {
+            present(doc);
+        }
+    } else {
+        present(&mut value);
+    }
     value
 }
 
@@ -258,7 +265,7 @@ impl Server {
         } else {
             self.scopes[0].1.tools()
         };
-        if self.routed {
+        if self.routed && (self.workflow || !self.scopes[0].1.prefix.is_empty()) {
             let tools = result["tools"].as_array_mut().unwrap();
             for t in tools.iter_mut() {
                 let schema = &mut t["inputSchema"];
@@ -272,6 +279,9 @@ impl Server {
             }
             tools.insert(0,json!({"name":"list_projects","description":"列出获授权的 EngDesign 项目与文档类型。同名项目按编号确认，普通讨论禁止写入。","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
         }
+        if self.session.as_ref().is_some_and(|s| s.inspirations()) {
+            crate::inspirations::register(&mut result, self.scopes[0].1.write);
+        }
         if self.workflow {
             workflow::register(&mut result, self.scopes[0].1.write);
             files::register(&mut result, true);
@@ -279,6 +289,22 @@ impl Server {
         result
     }
     fn call(&self, name: &str, a: &Value) -> Result<Value> {
+        let scope = &self.scopes[0].1;
+        if name == "list_inspirations" || name.ends_with("_inspiration") {
+            if !self.session.as_ref().is_some_and(|s| s.inspirations()) {
+                return Err("未授权访问灵感".into());
+            }
+            let flags = if scope.write {
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+            } else {
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+            };
+            let mut db = Connection::open_with_flags(&scope.path, flags).map_err(error)?;
+            return crate::inspirations::call(&mut db, name, a, scope.write);
+        }
+        if scope.prefix.is_empty() && !self.workflow {
+            return Err("未授权访问项目".into());
+        }
         if !self.routed {
             return if files::document_supports(name) {
                 files::document(&self.scopes[0].1, name, a, &mut self.exports.borrow_mut())
@@ -358,10 +384,7 @@ impl Server {
         let p = &r["params"];
         let result = match r["method"].as_str()? {
             "initialize" => {
-                let version = match p["protocolVersion"].as_str() {
-                    Some(v @ ("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25")) => v,
-                    _ => "2025-06-18",
-                };
+                let version = protocol_version(&p["protocolVersion"]);
                 json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"engdesign","version":env!("CARGO_PKG_VERSION")}})
             }
             "ping" => json!({}),
@@ -407,18 +430,15 @@ pub fn run() -> Result<()> {
         || !(matches!(args[2].as_str(), "DO" | "ME" | "DO,ME")
             || (args[2].is_empty()
                 && session.is_some()
-                && args[3..].iter().any(|a| a == "--workflow")))
+                && (session.as_ref().is_some_and(|s| s.inspirations())
+                    || args[3..].iter().any(|a| a == "--workflow"))))
     {
         return Err(
             "--mcp <资料库根目录> <项目编号或ID，多个用英文逗号分隔> DO|ME|DO,ME [--workflow] [--write]".into(),
         );
     }
     let base = PathBuf::from(&args[0]);
-    let path = if base.join(library::DATABASE).is_file() {
-        base.join(library::DATABASE)
-    } else {
-        base.join("数据库/业务数据.sqlite")
-    };
+    let path = library::mcp_database(&base)?;
     let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(error)?;
     let mut scopes = vec![];
     for token in args[1].split(',') {
@@ -468,6 +488,16 @@ pub fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn protocol_negotiation_preserves_supported_versions_and_rejects_unknown_values() {
+        for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+            assert_eq!(protocol_version(&json!(version)), version);
+        }
+        for invalid in [json!(null), json!(17), json!(""), json!("2099-01-01")] {
+            assert_eq!(protocol_version(&invalid), "2025-06-18");
+        }
+    }
+
     #[test]
     fn scoped_document_round_trip() {
         let temp = tempfile::tempdir().unwrap();
@@ -545,7 +575,10 @@ fn client_interop() {
     // In WAL mode some system SQLite builds cannot open a closed database
     // read-only until the WAL/SHM sidecars exist. Use DELETE only for this
     // disposable fixture; the MCP writer opens it in WAL mode as usual.
-    store.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;").unwrap();
+    store
+        .db
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")
+        .unwrap();
     drop(store);
     let exe = std::env::current_exe()
         .unwrap()

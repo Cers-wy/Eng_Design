@@ -5,7 +5,7 @@ import './styles/prototype-integration.css';
 import 'virtual:scoped-legacy.css';
 import './styles/popovers.css';
 import './styles/tools.css';
-import { call } from './core/api.js';
+import { call, native } from './core/api.js';
 import { createStore } from './core/store.js';
 import { closeFilter, matches, openFilter } from './core/forms.js';
 import { installPickers } from './core/pickers.js';
@@ -447,7 +447,7 @@ export function bindAlmanac(ui) {
       else {
         canvas.innerHTML = skeleton();
         inspirationLoading ||= import('./inspiration.js').then(({ inspirationWorkspace }) => {
-          inspiration = inspirationWorkspace({ navigate: next => go('materials', next), title: els.locationTitle, tabs: els.viewTabs, locationRight });
+          inspiration = inspirationWorkspace({ invoke: native ? call : null, navigate: next => go('materials', next), title: els.locationTitle, tabs: els.viewTabs, locationRight });
           if (state.activeNav === 'materials') renderAll();
         }).catch(problem => {
           if (state.activeNav === 'materials') canvas.innerHTML = `<p role="alert">${esc(problemText(problem))}</p>`;

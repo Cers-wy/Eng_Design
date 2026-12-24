@@ -1,4 +1,4 @@
-// Local stdio clients receive a standard-name copy, not encoded bytes in the
+// Local stdio clients receive a local copy, not encoded bytes in the
 // model context. All reads are scoped by the existing project/document grant.
 use super::{field, Scope};
 use crate::{documents, error, file_formats, library, Result};
@@ -100,19 +100,18 @@ impl Exports {
 
 fn basename(raw: &str) -> Result<String> {
     let tail = raw.rsplit(['/', '\\']).next().unwrap_or("");
-    let standard = file_formats::standard_name(tail);
     // Reject unsafe path components rather than opening a user-supplied path.
-    if standard.is_empty()
-        || standard == "."
-        || standard == ".."
-        || standard.contains(['/', '\\', ':', '\0'])
-        || standard.ends_with([' ', '.'])
+    if tail.is_empty()
+        || tail == "."
+        || tail == ".."
+        || tail.contains(['/', '\\', ':', '\0'])
+        || tail.ends_with([' ', '.'])
     {
         return Err("文件名无效".into());
     }
     // Windows also rejects DOS devices and these characters. Reuse a harmless
-    // display-safe basename while keeping the original standard suffix.
-    let name: String = standard
+    // display-safe basename while keeping the original suffix.
+    let name: String = tail
         .chars()
         .map(|c| {
             if c.is_control() || "<>\"|?*".contains(c) {
@@ -199,15 +198,10 @@ fn mime(ext: &str) -> &'static str {
 
 fn metadata(id: &str, raw: &str, size: u64, category: &str) -> Result<Value> {
     let name = basename(raw)?;
-    // The filename has already had exactly one ENG alias removed.
-    let ext = Path::new(&name)
-        .extension()
-        .and_then(|x| x.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let ext = file_formats::extension(Path::new(&name));
     let mut v = json!({"fileId":id,"name":name,"extension":ext,"mimeType":mime(&ext),"size":size,"category":category});
     if category == "prototype" {
-        v["relativePath"] = json!(file_formats::standard_name(raw));
+        v["relativePath"] = json!(raw);
     }
     Ok(v)
 }
@@ -229,11 +223,11 @@ pub(super) fn register(result: &mut Value, record: bool) {
             if read { "" } else { "s" }
         );
         let desc = if read {
-            "按 fileId 获取授权范围内文件的标准格式本地副本、MIME 类型和路径。使用本机文件读取工具按原格式打开；不得把临时路径当永久存储。"
+            "按 fileId 获取授权范围内文件的原格式本地副本、MIME 类型和路径。使用本机文件读取工具按原格式打开；不得把临时路径当永久存储。"
         } else if record {
-            "列出当前授权项目需求或任务的附件，record 使用 RE/TA 业务编号或稳定 ID。返回标准文件名及 fileId，不读取文件内容。"
+            "列出当前授权项目需求或任务的附件，record 使用 RE/TA 业务编号或稳定 ID。返回文件名及 fileId，不读取文件内容。"
         } else {
-            "列出授权文档的标准 Markdown、本地图片及关联原型资源。返回标准文件名及 fileId，不读取文件内容。"
+            "列出授权文档的标准 Markdown、本地图片及关联原型资源。返回文件名及 fileId，不读取文件内容。"
         };
         let mut keys = vec![owner];
         if record {
@@ -392,7 +386,7 @@ mod tests {
         assert!(exports.root.is_none());
         let data = [0, 255, 128, 1, 2, 3];
         let value = exports
-            .file("id", "测试.engpng", &data, "attachment")
+            .file("id", "测试.png", &data, "attachment")
             .unwrap();
         let path = std::path::PathBuf::from(value["path"].as_str().unwrap());
         assert_eq!(path.file_name().unwrap(), "测试.png");
@@ -409,17 +403,17 @@ mod tests {
     fn unknown_extensions_and_budget_are_safe() {
         assert_eq!(
             metadata("a", "nested/foo.engcustom42", 1, "attachment").unwrap()["name"],
-            "foo.custom42"
+            "foo.engcustom42"
         );
         assert_eq!(
             metadata("a", "file.engengpdf", 1, "attachment").unwrap()["extension"],
-            "engpdf"
+            "engengpdf"
         );
         assert_eq!(
             metadata("a", "file.engengpdf", 1, "attachment").unwrap()["mimeType"],
             "application/octet-stream"
         );
-        assert_eq!(basename("CON.engtxt").unwrap(), "file-CON.txt");
+        assert_eq!(basename("CON.engtxt").unwrap(), "file-CON.engtxt");
         assert!(basename("../..").is_err());
         assert!(basename("C:secret.engpdf").is_err());
         let mut exports = Exports {

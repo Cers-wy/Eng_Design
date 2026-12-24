@@ -21,6 +21,8 @@ pub struct Grant {
     projects: Vec<String>,
     kinds: String,
     workflow: bool,
+    #[serde(default)]
+    inspirations: bool,
     write: bool,
     generation: String,
 }
@@ -28,6 +30,8 @@ pub struct Grant {
 pub struct Selection {
     kinds: String,
     workflow: bool,
+    #[serde(default)]
+    inspirations: bool,
     write: bool,
 }
 fn read(path: &Path) -> Result<Option<String>> {
@@ -64,6 +68,9 @@ impl Session {
         }
         Ok(())
     }
+    pub fn inspirations(&self) -> bool {
+        self.grant.inspirations
+    }
     pub fn all_projects(&self) -> bool {
         self.grant.all_projects
     }
@@ -93,7 +100,13 @@ impl Session {
         let target = result
             .as_ref()
             .ok()
-            .and_then(|r| r["code"].as_str().or(r["target"].as_str()).or(r["document"].as_str()).or(r["record"].as_str()))
+            .and_then(|r| {
+                r["code"]
+                    .as_str()
+                    .or(r["target"].as_str())
+                    .or(r["document"].as_str())
+                    .or(r["record"].as_str())
+            })
             .unwrap_or("");
         let undo = result
             .as_ref()
@@ -289,7 +302,7 @@ impl Client {
 }
 fn grant(store: &Store, selection: Selection) -> Result<Grant> {
     if !(matches!(selection.kinds.as_str(), "DO" | "ME" | "DO,ME")
-        || (selection.workflow && selection.kinds.is_empty()))
+        || ((selection.workflow || selection.inspirations) && selection.kinds.is_empty()))
     {
         return Err("请选择访问范围".into());
     }
@@ -300,6 +313,7 @@ fn grant(store: &Store, selection: Selection) -> Result<Grant> {
         kinds: selection.kinds,
         write: selection.write,
         workflow: selection.workflow,
+        inspirations: selection.inspirations,
         generation: uuid::Uuid::new_v4().to_string(),
     })
 }
@@ -362,6 +376,7 @@ mod tests {
                     Selection {
                         kinds: "DO,ME".into(),
                         workflow: true,
+                        inspirations: false,
                         write,
                     },
                 )

@@ -6,3 +6,6 @@ downloads/
 *.dmg
 *.exe
 *.zip
+
+/release-out/
+/测试记录/

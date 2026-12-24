@@ -32,6 +32,14 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
+struct SnapshotQuery<'a> {
+    scope: &'a str,
+    kinds: Option<&'a [&'a str]>,
+    date_range: Option<(&'a str, &'a str)>,
+    slim_descriptions: bool,
+    offset: u32,
+}
+
 pub struct Store {
     pub db: Connection,
     pub path: PathBuf,
@@ -65,9 +73,7 @@ pub struct InputFile {
 }
 
 pub fn read_file(path: &Path, printable: bool) -> Result<InputFile> {
-    let name = crate::file_formats::standard_name(
-        path.file_name().and_then(|name| name.to_str()).ok_or("文件名无效")?
-    );
+    let name = path.file_name().and_then(|name| name.to_str()).ok_or("文件名无效")?.to_owned();
     let meta = fs::metadata(path).map_err(error)?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > FILE_LIMIT {
         return Err("请选择非空且不超过 32 MB 的普通文件".into());
@@ -310,7 +316,13 @@ impl Store {
 
     #[cfg(test)]
     pub fn snapshot(&self) -> Result<Value> {
-        self.snapshot_query(None, false, false, false, false, None, 0, "test")
+        self.snapshot_query(SnapshotQuery {
+            scope: "test",
+            kinds: None,
+            date_range: None,
+            slim_descriptions: false,
+            offset: 0,
+        })
     }
 
     #[cfg(test)]
@@ -378,16 +390,13 @@ impl Store {
             "basic" => &["project", "status", "category"],
             _ => return Err("不支持的数据范围".into()),
         };
-        let mut data = self.snapshot_query(
-            Some(kinds),
-            base_scope == "requirements",
-            base_scope == "req-pool",
-            matches!(base_scope, "task-calendar" | "req-pool-assigned"),
-            slim,
+        let mut data = self.snapshot_query(SnapshotQuery {
+            scope: base_scope,
+            kinds: Some(kinds),
             date_range,
+            slim_descriptions: slim,
             offset,
-            base_scope,
-        )?;
+        })?;
         if base_scope == "task-board" && offset == 0 {
             let counts: String = self
                 .db
@@ -635,17 +644,14 @@ impl Store {
         }))
     }
 
-    fn snapshot_query(
-        &self,
-        kinds: Option<&[&str]>,
-        linked_tasks_only: bool,
-        unassigned_requirements_only: bool,
-        assigned_requirements_only: bool,
-        slim_descriptions: bool,
-        date_range: Option<(&str, &str)>,
-        offset: u32,
-        scope: &str,
-    ) -> Result<Value> {
+    fn snapshot_query(&self, query: SnapshotQuery<'_>) -> Result<Value> {
+        let SnapshotQuery {
+            scope,
+            kinds,
+            date_range,
+            slim_descriptions,
+            offset,
+        } = query;
         let mut args = Vec::new();
         let mut predicate = String::from("1");
         if let Some([kind]) = kinds {
@@ -655,18 +661,16 @@ impl Store {
             predicate = "kind IN (SELECT value FROM json_each(?1))".into();
             args.push(json!(kinds).to_string());
         }
-        if linked_tasks_only {
-            predicate.push_str(" AND (kind<>'task' OR source IS NOT NULL)");
-        }
-        if unassigned_requirements_only {
-            predicate.push_str(
+        // The normalized route selects exactly one filter, including search variants.
+        match scope {
+            "requirements" => predicate.push_str(" AND (kind<>'task' OR source IS NOT NULL)"),
+            "req-pool" => predicate.push_str(
                 " AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')='')",
-            );
-        }
-        if assigned_requirements_only {
-            predicate.push_str(
+            ),
+            "task-calendar" | "req-pool-assigned" => predicate.push_str(
                 " AND (kind<>'requirement' OR coalesce(json_extract(payload,'$.version'),'')<>'')",
-            );
+            ),
+            _ => {}
         }
         if let Some((start, end)) = date_range {
             args.extend([start.to_owned(), end.to_owned()]);
@@ -1284,7 +1288,7 @@ pub fn restore_snapshot(store: &mut Store, source: &Path) -> Result<()> {
             return Err("备份数据表结构无效".into());
         }
     }
-    let rollback = store.path.with_file_name(if crate::file_formats::uses_managed_names(&store.path) { "before-restore.engsqlite" } else { "before-restore.sqlite" });
+    let rollback = store.path.with_file_name("before-restore.sqlite");
     store.db.backup(MAIN_DB, rollback, None).map_err(error)?;
     let backup = rusqlite::backup::Backup::new(&incoming, &mut store.db).map_err(error)?;
     backup

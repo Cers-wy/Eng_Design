@@ -65,15 +65,25 @@ test('catalog title, title-bar search, category/search combination and preview r
   assert.ok(!canvas.querySelector('.inspiration-lookup'));
   assert.equal(visibleCards().length, 8);
   const search = toolbar.querySelector('input');
-  click([...canvas.querySelectorAll('.inspiration-filters button')].find(button => button.textContent === '组件'));
+  assert.ok(!canvas.querySelector('.inspiration-filters, .inspiration-controls'));
+  assert.equal(locationRight.querySelector('.inspiration-result').textContent, '8 项');
+  click([...document.querySelectorAll('.location-bar .inspiration-filters button')].find(button => button.textContent === '组件'));
   assert.equal(visibleCards().length, 5);
+  const cards = [...canvas.querySelectorAll('.inspiration-card')];
+  const options = [...document.querySelectorAll('.inspiration-filters button')];
+  for (const index of [0, 1, 2, 2, 0, 1, 2]) {
+    click(options[index]);
+    assert.equal(visibleCards().length, [8,3,5][index]);
+    assert.equal(options.filter(b => b.getAttribute('aria-pressed') === 'true').length, 1);
+    assert.ok([...canvas.querySelectorAll('.inspiration-card')].every((card, i) => card === cards[i]));
+  }
   input(search, '表格');
   assert.equal(visibleCards().length, 1);
   click(visibleCards()[0].querySelector('[data-inspiration-preview]'));
   assert.equal(destination, 'preview:table');
   workspace.mount(canvas, destination);
   assert.equal(title.textContent, '数据表格与分页');
-  assert.ok(!document.querySelector('.inspiration-lookup'));
+  assert.ok(!document.querySelector('.inspiration-lookup, .inspiration-filters, .inspiration-result'));
   assert.ok(!canvas.querySelector('.inspiration-grid'));
   assert.ok(!canvas.querySelector('dialog'));
   assert.ok(canvas.querySelector('.inspiration-live-example .td-table'));
@@ -93,8 +103,28 @@ test('catalog title, title-bar search, category/search combination and preview r
   assert.equal(visibleCards().length, 5);
   workspace.unmount();
   assert.equal(canvas.children.length, 0);
-  assert.ok(!document.querySelector('.inspiration-lookup'));
+  assert.ok(!document.querySelector('.inspiration-lookup, .inspiration-filters, .inspiration-result'));
   assert.ok(!document.querySelector('.inspiration-back, [data-action="inspiration-analysis"]'));
+});
+
+test('switching categories leaves a scrolled gallery in place', () => {
+  const gallery = inspirationWorkspace({ navigate() {}, title, tabs, locationRight });
+  const original = canvas.scrollTo;
+  try {
+    gallery.mount(canvas, 'overview');
+    canvas.scrollTop = 90;
+    canvas.scrollTo = () => assert.fail('category filter forced a scroll');
+    const filters = document.querySelectorAll('.inspiration-filters button');
+    for (const index of [2, 1, 0, 0]) {
+      click(filters[index]);
+      assert.equal(canvas.scrollTop, 90);
+      assert.equal(visibleCards().length, [8, 3, 5][index]);
+    }
+  } finally {
+    canvas.scrollTo = original;
+    canvas.scrollTop = 0;
+    gallery.unmount();
+  }
 });
 
 test('all eight examples mount as independent live previews and dispose on departure', () => {
@@ -227,4 +257,32 @@ test('the real shared nonmodal drawer closes on a click in the preview without c
   actual.unmount();
   modal.remove();
   shell.remove();
+});
+
+test('managed gallery and detail actions use accessible icon-only title bar buttons', async () => {
+  const { readFileSync } = await import('node:fs');
+  const items = JSON.parse(readFileSync(new URL('../src-tauri/src/inspiration-defaults.json', import.meta.url)));
+  const original = globalThis.window;
+  globalThis.window = win;
+  const actual = inspirationWorkspace({ navigate() {}, title, tabs, locationRight,
+    invoke: async () => ({ items }), notify: msg => assert.fail(msg) });
+  function assertIcons(labels) {
+    for (const label of labels) {
+      const control = locationRight.querySelector(`button[aria-label="${label}"]`);
+      assert.equal(control.textContent.trim(), '');
+      assert.equal(control.getAttribute('data-tooltip'), label);
+      assertPaintableGlyph(control.querySelector('svg.ico'));
+    }
+  }
+  try {
+    await actual.mount(canvas, 'overview');
+    assertIcons(['回收站', '新建灵感']);
+    actual.mount(canvas, 'preview:list');
+    assertIcons(['解析', '编辑', '删除']);
+    assert.ok(locationRight.querySelector('[data-action="inspiration-analysis"] circle'));
+    assert.ok(!locationRight.querySelector('[data-create]'));
+  } finally {
+    actual.unmount();
+    globalThis.window = original;
+  }
 });
