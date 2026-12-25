@@ -9,7 +9,7 @@ const labels = {
   undone_append: '已撤销续写', list_projects: '查询项目', list_documents: '查询文档', read_document: '读取文档',
   create_document: '新建文档', append_document: '续写文档', replace_text: '修改文档',
   delivery_report: '检查进度', analyze_requirement: '分析需求', read_requirement: '读取需求',
-  create_requirement: '新建需求', assign_iteration: '调整排期', convert_requirement: '转为任务',
+  create_requirement: '新建需求', update_requirement: '编辑需求', assign_iteration: '调整排期', convert_requirement: '转为任务',
   create_iteration: '新建迭代', update_task_status: '更新任务', update_requirement_status: '更新需求',
   update_iteration_stage: '更新迭代',
 };
