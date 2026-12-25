@@ -29,7 +29,7 @@ export function animateToolEntry(root, cards) {
   layer.className = 'almanac-view tool-card-flight';
   layer.setAttribute('aria-hidden', 'true');
   layer.inert = true;
-  root.append(layer);
+  document.body.append(layer);
   const animations = [];
   const obscured = [];
   for (const { action, rect: from, ghost } of cards) {

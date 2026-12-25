@@ -86,7 +86,7 @@
   background: transparent; color: var(--brand-d); cursor: col-resize; touch-action: pan-y;
 }
 .board-column-head .icon-btn + .board-column-resize { margin-inline-start: 0; }
-.board-column-resize::before { content: ''; width: 2px; height: 16px; border-radius: 2px; background: currentColor; opacity: 0; }
+.board-column-resize::before { content: ''; width: 2px; height: 16px; border-radius: 2px; background: currentColor; opacity: 0; transition: opacity .14s ease; }
 .board-column-resize:is(:hover, :focus-visible, .resizing) { background: var(--brand-50); }
 .board-column-resize:is(:hover, :focus-visible, .resizing)::before { opacity: 1; }
 .board.resizing-columns, .board.resizing-columns * { cursor: col-resize; user-select: none; }
@@ -104,13 +104,17 @@
   background: var(--workspace-raised); border: 1px solid var(--workspace-edge); border-radius: 8px;
   block-size: 154px; padding: 10px; margin-bottom: 8px; display: grid; gap: 8px;
   grid-template-rows: 20px 22px minmax(calc(2 * var(--card-summary-line) + 2px), 1fr) var(--icon-button);
+  transition: background .15s ease, border-color .15s ease, box-shadow .16s ease, transform .16s cubic-bezier(.22, 1, .36, 1);
 }
 /* Fixed-size lane cards can skip layout and painting when far off screen. */
 .column-scroll > .work-card:not(.dragging, :focus-within) { content-visibility: auto; }
-.work-card:hover, .work-card:focus-within { background: color-mix(in srgb, var(--ink) 7%, var(--workspace-surface)); }
+.work-card:hover, .work-card:focus-within {
+  background: color-mix(in srgb, var(--ink) 7%, var(--workspace-raised));
+  border-color: var(--border-strong);
+}
 .work-card[data-inspected] {
-  background: color-mix(in srgb, var(--brand) 11%, var(--workspace-raised));
-  border-color: color-mix(in srgb, var(--brand) 40%, var(--workspace-edge));
+  background: color-mix(in srgb, var(--brand) 14%, var(--workspace-raised));
+  border-color: color-mix(in srgb, var(--brand) 48%, var(--workspace-edge));
 }
 .work-card { user-select: none; }
 .work-card[data-movable] { cursor: grab; user-select: none; }
@@ -163,11 +167,25 @@
 .choice-list .link-button { padding: 4px; }
 details summary { cursor: pointer; padding-bottom: 8px; }
 .calendar-head, .calendar-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.calendar-heading {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
 .calendar-head { margin-bottom: 12px; }
 .calendar-actions { margin-left: auto; gap: 8px; flex-wrap: wrap; }
 .calendar-navigation .field-label { display: none; }
 .calendar-navigation .date-trigger {
-  min-height: var(--icon-button); padding: 4px 8px; background: var(--surface); color: var(--ink-2);
+  width: 138px;
+  min-width: 138px;
+  flex: none;
+  min-height: var(--icon-button);
+  padding: 4px 10px;
+  background: var(--surface);
+  color: var(--ink-2);
+}
+.calendar-navigation .date-trigger > span {
+  flex: 1;
+  text-align: center;
 }
 .calendar-heading .gantt-controls { display: flex; justify-content: end; margin-bottom: 8px; }
 .calendar-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 240px); gap: 12px; }

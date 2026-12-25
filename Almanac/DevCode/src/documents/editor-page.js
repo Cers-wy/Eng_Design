@@ -50,10 +50,9 @@ function upload(file) {
 }
 
 window.receiveDocumentMessage = async ([kind, version, ...args]) => {
-  if (kind === 'backdrop') {
-    const [width, height, x, y] = args;
-    document.body.style.backgroundSize = `${width}px ${height}px`;
-    document.body.style.backgroundPosition = `${x}px ${y}px`;
+  if (kind === 'backdrop') return;
+  if (kind === 'palette') {
+    document.documentElement.dataset.themePalette = args[0] || 'obsidian';
     return;
   }
   if (kind === 'load') {
@@ -72,6 +71,7 @@ window.receiveDocumentMessage = async ([kind, version, ...args]) => {
       onInput: (value, cursor) => post('input', revision, value, cursor ?? null),
       onError: error => post('error', revision, error),
       onOpenLink: href => post('link', revision, href),
+      onRendered: () => post('rendered', revision),
     });
     return;
   }
@@ -103,6 +103,7 @@ window.receiveDocumentMessage = async ([kind, version, ...args]) => {
       case 'jump': editor.jump(args[0]); break;
       case 'theme':
         document.documentElement.classList.toggle('almanac-light', args[0]);
+        if (args[1]) document.documentElement.dataset.themePalette = args[1];
         editor.refreshTheme();
         break;
     }

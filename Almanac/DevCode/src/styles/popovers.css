@@ -89,5 +89,15 @@
   background: transparent;
 }
 .filter-more footer > button:is(:hover, :focus-visible) { background: var(--bg-active); color: var(--text-bright, var(--ink)); outline: none; }
-.filter-more footer > .is-primary { color: white; background: var(--accent-indigo); }
+.filter-more footer > .is-primary { color: white; background: var(--accent-indigo); transition: background .14s ease; }
 .filter-more footer > .is-primary:is(:hover, :focus-visible) { color: white; background: var(--accent-indigo-bright); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .filter-popover:popover-open {
+    animation: popover-fade-in 140ms cubic-bezier(.22, 1, .36, 1);
+  }
+  @keyframes popover-fade-in {
+    from { opacity: 0; transform: translateY(-4px) scale(.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+}

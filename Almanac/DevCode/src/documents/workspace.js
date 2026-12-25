@@ -73,8 +73,20 @@ export function documentsWorkspace(store, links = {}) {
     </div>
   </aside>
   <button type="button" class="document-library-toggle" data-action="doc-toggle-library" aria-controls="document-library" aria-expanded="true" aria-label="收起" data-tooltip="收起">${icon('chevron-left')}</button>
-  <section class="document-detail" aria-label="文档内容">
-    <div class="document-start" hidden><p>还没有打开文档</p></div>
+  <section class="document-detail" aria-label="文档内容" data-doc-state="empty">
+    <div class="document-start"></div>
+    <div class="document-loading" role="status" aria-label="正在加载文档" aria-hidden="true">
+      <div class="document-loading-sheet">
+        <div class="document-loading-title"></div>
+        <div class="document-loading-rule"></div>
+        <div class="document-loading-line" style="--w: 94%"></div>
+        <div class="document-loading-line" style="--w: 88%"></div>
+        <div class="document-loading-line" style="--w: 70%"></div>
+        <div class="document-loading-block"></div>
+        <div class="document-loading-line" style="--w: 91%"></div>
+        <div class="document-loading-line" style="--w: 62%"></div>
+      </div>
+    </div>
     <div class="document-panes">
       <div class="document-main">
         <div class="document-editor-shell"><div class="document-editor-host"></div></div>
@@ -147,6 +159,9 @@ export function documentsWorkspace(store, links = {}) {
   const prototypePane = find('.document-prototype');
   const libraryActions = titleContext.querySelector('.document-library-actions');
   const detail = find('.document-detail');
+  const startPane = find('.document-start');
+  const loadingPane = find('.document-loading');
+  const panes = find('.document-panes');
   const library = find('.document-library');
 
   let context;
@@ -163,6 +178,10 @@ export function documentsWorkspace(store, links = {}) {
   let listLoad;
   let busy = false;
   let openRequest = 0;
+  let loadingTimer;
+  let docState = 'empty';
+  let loadingTargetId = null;
+  let emptySignature = '';
   let autoSaveTimer;
   let saving;
   let navigationRequest = 0;
@@ -373,6 +392,76 @@ export function documentsWorkspace(store, links = {}) {
     await openDocument(matches[0].id, anchor);
   }
 
+  function hideLoadingLayer() {
+    clearTimeout(loadingTimer);
+    loadingTimer = undefined;
+    loadingPane.removeAttribute('data-visible');
+    loadingPane.setAttribute('aria-hidden', 'true');
+  }
+
+  function showLoadingLayer() {
+    loadingPane.setAttribute('data-visible', '');
+    loadingPane.setAttribute('aria-hidden', 'false');
+  }
+
+  function setDocState(next) {
+    docState = next;
+    detail.dataset.docState = next;
+    startPane.inert = next !== 'empty';
+    startPane.setAttribute('aria-hidden', String(next !== 'empty'));
+    panes.inert = next === 'empty';
+    if (next !== 'loading') hideLoadingLayer();
+  }
+
+  function beginDocumentLoad(cold, targetId = null) {
+    clearTimeout(loadingTimer);
+    loadingTimer = undefined;
+    loadingTargetId = targetId;
+    if (cold) {
+      setDocState('loading');
+      loadingTimer = setTimeout(() => {
+        loadingTimer = undefined;
+        if (docState === 'loading') showLoadingLayer();
+      }, 60);
+    } else {
+      loadingTimer = setTimeout(() => {
+        loadingTimer = undefined;
+        if (loadingTargetId === targetId && docState !== 'empty') showLoadingLayer();
+      }, 120);
+    }
+  }
+
+  function finishDocumentLoad() {
+    loadingTargetId = null;
+    hideLoadingLayer();
+    setDocState(draft ? 'ready' : 'empty');
+  }
+
+  function paintEmptyState() {
+    const hasDocs = listLoaded && entries.length > 0;
+    const isEmptyLibrary = listLoaded && entries.length === 0;
+    const signature = `${listLoaded ? 1 : 0}|${hasDocs ? 1 : 0}`;
+    if (signature === emptySignature) return;
+    emptySignature = signature;
+
+    const title = hasDocs ? '选择文档开始阅读或编辑' : isEmptyLibrary ? '还没有文档' : '选择或新建文档';
+    startPane.innerHTML = `<div class="document-start-inner">
+      <div class="document-start-visual" aria-hidden="true">
+        <svg viewBox="0 0 56 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <rect x="17" y="4" width="27" height="34" rx="5" class="doc-art-back"/>
+          <rect x="11" y="9" width="28" height="35" rx="5" class="doc-art-front"/>
+          <path d="M17.5 18.5h13" class="doc-art-heading"/>
+          <path d="M17.5 24.5h15.5M17.5 29.5h10.5" class="doc-art-line"/>
+        </svg>
+      </div>
+      <p class="document-start-title">${title}</p>
+      <div class="document-start-actions">
+        <button type="button" class="document-start-btn" data-action="doc-new">${icon('add')}<span>新建文档</span></button>
+        <button type="button" class="document-start-btn" data-action="doc-import">${icon('folder-open')}<span>导入 Markdown</span></button>
+      </div>
+    </div>`;
+  }
+
   let isolate = native && /Macintosh/.test(navigator.userAgent);
   function ensureEditor(initialMarkdown = '') {
     if (editorHost) return editorHost;
@@ -396,10 +485,12 @@ export function documentsWorkspace(store, links = {}) {
       onUploadImage: uploadEditorImage,
       onImageData: path => draft ? imageSource(draft, path, true) : null,
       onMenu: point => openInsertMenu(point, editorContainer),
+      onRendered: finishDocumentLoad,
       onFailure() {
         isolate = false;
         destroyEditor();
         if (draft && root.isConnected) {
+          beginDocumentLoad(true, draft.id);
           ensureEditor(draft.markdown);
           status('独立编辑器不可用，已载入最近同步的草稿，请核对最后的输入', true);
         }
@@ -567,13 +658,14 @@ export function documentsWorkspace(store, links = {}) {
   }
 
   sidebarMode(false);
+  paintEmptyState();
+  setDocState('empty');
 
   function paintControls() {
     const current = Boolean(draft);
-    find('.document-start').hidden = current;
+    if (!current && docState === 'ready') setDocState('empty');
     identity.hidden = !current;
     titleTools.hidden = !current;
-    find('.document-panes').hidden = !current;
     root.toggleAttribute('data-prototype-open', current && prototypeOpen);
     root.toggleAttribute('data-library-collapsed', libraryCollapsed);
     library.inert = libraryCollapsed;
@@ -634,6 +726,7 @@ export function documentsWorkspace(store, links = {}) {
     }
     list.innerHTML = sorted.map(([key, folder]) => tree(key, folder)).join('') + tree('', unfiled) + (entries.length < listTotal
       ? '<button class="link-button document-more" data-action="doc-more">加载更多文档（' + entries.length + ' / ' + listTotal + '）</button>' : '');
+    paintEmptyState();
   }
 
   const cancelGroupDrag = connectGroupDrag(list, (id, project) => report(moveDocument(id, project)));
@@ -720,6 +813,9 @@ export function documentsWorkspace(store, links = {}) {
 
   function selectDraft(next, { recover = false, anchor } = {}) {
     openRequest++;
+    const cold = !editorHost;
+    if (cold && docState !== 'loading') beginDocumentLoad(true, next.id);
+    else if (!cold) loadingTargetId = next.id;
     const selected = recover && list.querySelector('[data-document-id="' + CSS.escape(next.id) + '"]');
     draft = next;
     expand();
@@ -829,6 +925,7 @@ export function documentsWorkspace(store, links = {}) {
     position = 0;
     reading = useSource = prototypeOpen = false;
     destroyEditor();
+    finishDocumentLoad();
   }
 
   async function exitDocument() {
@@ -942,14 +1039,9 @@ export function documentsWorkspace(store, links = {}) {
     const request = ++openRequest;
     if (id === draft?.id || busy) return;
     // Read without disabling the toolbar. Later clicks supersede slow reads.
+    const cold = !draft || !editorHost;
+    beginDocumentLoad(cold, id);
     let stored;
-    const placeholder = !draft && find('.document-start');
-    const loading = placeholder && document.createElement('div');
-    if (loading) {
-      loading.innerHTML = skeleton();
-      placeholder.hidden = true;
-      placeholder.after(loading);
-    }
     try {
       await uploads.finalizing(id)?.catch(() => {});
       stored = await call('read_document', { id });
@@ -960,16 +1052,19 @@ export function documentsWorkspace(store, links = {}) {
         stored = await call('read_document', { id });
       }
     } catch (error) {
-      if (request === openRequest) throw error;
-      return;
-    } finally {
-      if (loading) {
-        loading.remove();
-        placeholder.hidden = Boolean(draft);
+      if (request === openRequest) {
+        finishDocumentLoad();
+        throw error;
       }
+      return;
     }
     // Flush after the read so edits made while waiting are included.
-    if (request !== openRequest || !await allowChange() || request !== openRequest || !root.isConnected) return;
+    if (request !== openRequest) return;
+    if (!await allowChange()) {
+      if (request === openRequest) finishDocumentLoad();
+      return;
+    }
+    if (request !== openRequest || !root.isConnected) return;
     const group = stored.group ?? emptyGroup;
     const uploaded = new Map(Object.entries(stored.uploads ?? {}));
     const published = new Map([...uploaded].filter(([,url]) => url).map(([name,url]) => [imageRef(id, name), url]));
@@ -1354,10 +1449,14 @@ export function documentsWorkspace(store, links = {}) {
         mountAbort?.abort();
         mountAbort = new AbortController();
         document.addEventListener('keydown', documentSaveShortcut, { capture: true, signal: mountAbort.signal });
-        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme-palette'] });
         outline.render(draft);
         if (draft) {
+          if (!editorHost) beginDocumentLoad(true, draft.id);
+          else setDocState('ready');
           syncEditorFromDraft();
+        } else {
+          setDocState('empty');
         }
         if (draft?.prototype && prototypeOpen && !frameToken) report(loadPrototype(draft));
       }
@@ -1373,6 +1472,7 @@ export function documentsWorkspace(store, links = {}) {
       outline.release();
       cancelGroupDrag();
       openRequest++;
+      hideLoadingLayer();
       clearTimeout(autoSaveTimer);
       autoSaveTimer = undefined;
       listLoad = undefined;

@@ -1272,8 +1272,10 @@ function stopRouteMotion() {
 }
 
 function animateWorkspace(pane) {
-  const keyframes = [{ opacity: .78 }, { opacity: 1 }];
-  const timing = { duration: 135, easing: shellMotionEase };
+  // Opacity-only fade avoids creating a temporary transform containing block
+  // on #main-canvas, which would shift position:fixed overlays/flight layers.
+  const keyframes = [{ opacity: .68 }, { opacity: 1 }];
+  const timing = { duration: 145, easing: 'cubic-bezier(.22, 1, .36, 1)' };
   if (!routeMotion && globalThis.Animation && globalThis.KeyframeEffect) {
     const effect = new KeyframeEffect(null, keyframes, timing);
     routeMotion = new Animation(effect, document.timeline);
@@ -1297,6 +1299,7 @@ function finishWorkspaceMotion() {
   paintedMotionRoute = location;
   stopRouteMotion();
   if (!before || !routeMotionRequested || !els.mainCanvas.animate) return;
+  if (before.startsWith('tools:') && location.startsWith('tools:')) return;
   // Keep the toolbar, selection and scroll geometry fixed. A small fade of
   // the replaced pane is enough to bridge a fast, interactive route change.
   const pane = section ?? els.mainCanvas;

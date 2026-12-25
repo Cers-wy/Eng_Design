@@ -13,7 +13,7 @@ import { PAGE_SIZE, paginate, paginationControls } from './core/pagination.js';
 import { workspaceSearch } from './core/workspace-search.js';
 import { button, checkbox, dialogButton, esc, field, icon, openModal, problemText, say, select, today, toDate } from './core/ui.js';
 import { ledger, invoiceFilters } from './invoices/ledger.js';
-import { about, getMode, settingsWorkspace } from './settings.js';
+import { about, getMode, getPalette, settingsWorkspace } from './settings.js';
 import { toolsWorkspace } from './tools.js';
 import { trendPath } from './work/trend-path.js';
 import { basicSettings } from './work/basic.js';
@@ -177,7 +177,10 @@ export function bindAlmanac(ui) {
   icons.calendar ||= icon('calendar', 'ico');
   icons.cards = icon('cards', 'ico');
   modules.tasks.views.push({ id: 'calendar', label: '日历视图', icon: 'calendar' });
-  modules['req-pool'].views.push({ id: 'cards', label: '卡片视图', icon: 'cards' });
+  modules['req-pool'].views = [
+    { id: 'cards', label: '卡片视图', icon: 'cards' },
+    { id: 'source', label: '按来源分组', icon: 'group' },
+  ];
   Object.assign(modules.requirements, { title:'迭代', createLabel:'新建迭代',
     views:[{id:'board',label:'看板视图',icon:'board'},{id:'list',label:'列表视图',icon:'list'},{id:'gantt',label:'甘特图视图',icon:'gantt'}] });
   for (const key of ['req-pool','requirements']) {
@@ -334,7 +337,11 @@ export function bindAlmanac(ui) {
   function applyTheme() {
     const current = temporaryTheme ?? preferredTheme();
     const dark = current === 'dark';
+    const palette = getPalette(store.preferences);
     document.documentElement.classList.toggle('almanac-light', !dark);
+    if (document.documentElement.dataset.themePalette !== palette) {
+      document.documentElement.dataset.themePalette = palette;
+    }
     if (themeToggle.dataset.theme !== current) {
       themeToggle.innerHTML = themeIcons[current];
       themeToggle.dataset.theme = current;
@@ -1396,10 +1403,10 @@ export function bindAlmanac(ui) {
       });
       return true;
     }
-    if (command === 'settings-mode') {
+    if (command === 'settings-mode' || command === 'settings-palette') {
       themeModeSave = themeModeSave.catch(() => {}).then(async () => {
         await settings.action(command, value, trigger, { refresh: false });
-        temporaryTheme = undefined;
+        if (command === 'settings-mode') temporaryTheme = undefined;
         applyTheme();
         settings.refreshThemeSwitch(els.mainCanvas);
       });
@@ -1483,7 +1490,7 @@ export function bindAlmanac(ui) {
     pagePane, beforeRender, afterRender, renderExtra, timeline, groupTimeline, virtualizeTimeline, summary, handle, create, assign, editProperty, commands, searchCommands,
     pageRows, updateInvoiceView, preferredView,
     listGroupTotals,
-    pageBeforeGrouping: () => state.activeView === 'list' && (state.activeNav === 'tasks' || state.activeNav === 'req-pool'),
+    pageBeforeGrouping: () => state.activeView === 'list' && state.activeNav === 'tasks',
     isReady: () => ready,
     overview: () => store.overview,
     invoiceTotals: () => store.invoiceTotals,

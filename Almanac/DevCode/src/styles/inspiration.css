@@ -1,8 +1,15 @@
 .inspiration { max-width: 1620px; margin-inline: auto; padding: 0 clamp(14px, 3vw, 36px) clamp(14px, 3vw, 36px); }
 .inspiration-filters { display: flex; flex-wrap: wrap; gap: 4px; }
-.inspiration-filters button { color: var(--text-muted); font-size: 12px; font-weight: 400; border-radius: 6px; height: 26px; padding: 0 10px; transition: none; }
-.inspiration-filters button[aria-pressed="false"]:hover { color: var(--text-bright); background: transparent; }
-.inspiration-filters button[aria-pressed="true"] { background: var(--bg-active); color: var(--text-bright); }
+.inspiration-filters button {
+  color: var(--text-muted); font-size: 12px; font-weight: 450; border-radius: 6px; height: 26px; padding: 0 10px;
+  transition: background .14s ease, color .14s ease;
+}
+.inspiration-filters button[aria-pressed="false"]:hover { color: var(--text-bright); background: var(--row-hover); }
+.inspiration-filters button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent-indigo) 18%, var(--bg-active));
+  color: var(--text-bright);
+  font-weight: 550;
+}
 .inspiration-result { flex: none; color: var(--text-muted); font-size: var(--font-size-small); font-variant-numeric: tabular-nums; }
 .inspiration-empty { padding: 48px 12px; text-align: center; color: var(--text-muted); }
 .inspiration-lookup input::-webkit-search-cancel-button { appearance: none; }
@@ -20,6 +27,7 @@
   position: relative; isolation: isolate;
   aspect-ratio: 1.65; min-height: 140px;
   overflow: clip; border: 1px solid var(--border-edge); border-radius: 10px; background: #f3f3f5;
+  transition: border-color .16s ease, transform .18s cubic-bezier(.22, 1, .36, 1), box-shadow .18s ease;
 }
 .inspiration-artboard {
   position: absolute; top: 50%; left: 50%;
@@ -40,7 +48,11 @@
   .inspiration-artboard.compact { transform: translate(-50%, -50%) scale(.99); }
 }
 .inspiration-card > button { position: absolute; z-index: 1; inset: 0; border-radius: inherit; width: 100%; }
-.inspiration-card:has(> button:hover) .inspiration-preview { border-color: var(--border-strong); }
+.inspiration-card:has(> button:hover) .inspiration-preview {
+  border-color: color-mix(in srgb, var(--accent-indigo-bright) 52%, var(--border-strong));
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px color-mix(in srgb, var(--bg-canvas) 36%, transparent);
+}
 .inspiration-card > button:focus-visible { outline-offset: -3px; }
 .inspiration-card > header { display: flex; justify-content: space-between; align-items: baseline; min-width: 0; gap: 8px; padding: 9px 1px 0; }
 .inspiration-card > header > div { min-width: 0; }
@@ -80,8 +92,17 @@
 .inspiration-controls, .inspiration-card-actions { display: flex; align-items: center; gap: 12px; font-size: 13px; }
 .inspiration-controls button, .inspiration-card-actions button { min-height: 28px; }
 .inspiration-controls button:hover, .inspiration-card-actions button:hover { text-decoration: underline; }
-.inspiration-card-actions { position: absolute; top: 8px; right: 8px; z-index: 2; background: var(--bg-elevated); border: 1px solid var(--border-edge); border-radius: 7px; padding: 2px; gap: 2px; }
-.inspiration-card:not(:hover,:focus-within) .inspiration-card-actions:not(:has([data-restore])) { opacity: 0; }
+.inspiration-card-actions {
+  position: absolute; top: 8px; right: 8px; z-index: 2;
+  background: var(--bg-popover); border: 1px solid var(--border-edge); border-radius: 7px; padding: 2px; gap: 2px;
+  box-shadow: var(--popover-shadow);
+  transition: opacity .15s ease, transform .16s cubic-bezier(.22, 1, .36, 1);
+}
+.inspiration-card:not(:hover,:focus-within) .inspiration-card-actions:not(:has([data-restore])) {
+  opacity: 0;
+  transform: translateY(-3px);
+  pointer-events: none;
+}
 .inspiration-card h2, .inspiration-analysis { overflow-wrap: anywhere; }
 .inspiration-frame { display: block; width: 100%; height: 360px; border: none; background: white; }
 .inspiration-artboard .inspiration-frame { pointer-events: none; }

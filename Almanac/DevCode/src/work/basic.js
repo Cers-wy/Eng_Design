@@ -19,6 +19,7 @@ export function basicSettings(store, redraw) {
       const active = Boolean(id) && row.dataset.action === 'basic-edit:' + id;
       row.classList.toggle('is-selected', active);
       row.setAttribute('aria-expanded', String(active));
+      row.closest('.basic-entry')?.classList.toggle('is-selected', active);
     }
   }
 
@@ -67,23 +68,28 @@ export function basicSettings(store, redraw) {
       const filter = activeFilter();
       const page = paginate(store.all(group).filter(item => matches(item, conditions, filter)), pages.get(group), store.hasMore ? store.total : undefined);
       pages.set(group, page.page);
-      const rows = page.rows.map(({ id, fields }) => `
-        <div class="basic-entry"><button type="button" class="issue-row basic-row${selected === id ? ' is-selected' : ''}" data-action="basic-edit:${esc(id)}"
+      const rows = page.rows.map(({ id, fields }) => {
+        const disabled = fields.enabled === false;
+        return `<div class="basic-entry${selected === id ? ' is-selected' : ''}"${disabled ? ' data-disabled' : ''}><button type="button" class="issue-row basic-row${selected === id ? ' is-selected' : ''}" data-action="basic-edit:${esc(id)}"
           aria-expanded="${selected === id}" aria-controls="modal" title="${esc(fields.title)}">
           <span class="basic-row-icon">${icon(glyph)}</span>
           <span class="basic-name"><span class="issue-title">${esc(fields.title)}</span>
-            ${fields.enabled === false ? tag('已停用', 'amber') : ''}</span>
+            ${disabled ? tag('已停用', 'amber') : ''}</span>
           <span class="basic-row-code">${esc(fields.code || '—')}</span>
         </button>
-        <button type="button" class="link-button basic-toggle" data-action="basic-toggle:${esc(id)}"
-          aria-label="${fields.enabled === false ? '启用' : '停用'}${esc(fields.title)}">${fields.enabled === false ? '启用' : '停用'}</button></div>`).join('');
+        <button type="button" class="basic-toggle" data-action="basic-toggle:${esc(id)}" data-state="${disabled ? 'disabled' : 'enabled'}"
+          aria-label="${disabled ? '启用' : '停用'}${esc(fields.title)}">${disabled ? '启用' : '停用'}</button></div>`;
+      }).join('');
       return `<div class="settings-layout basic-layout">
         <nav class="settings-nav" aria-label="字典分类">
-          ${groups.map(([kind, name, groupIcon]) => `<button type="button" data-action="basic-group:${kind}" ${kind === group ? 'class="active" aria-current="true"' : ''}>${icon(groupIcon)}${name}</button>`).join('')}
+          <div class="basic-nav-caption">字典分类</div>
+          ${groups.map(([kind, name, groupIcon]) => `<button type="button" data-action="basic-group:${kind}" ${kind === group ? 'class="active" aria-current="true"' : ''}>${icon(groupIcon)}<span>${name}</span></button>`).join('')}
         </nav>
         <section class="list-view basic-list" data-basic-group="${group}" aria-label="${label}资料列表">
-          <div class="basic-list-columns" aria-hidden="true"><span></span><span>名称</span><span>编码</span></div>
-          ${rows || '<p class="muted section-note">' + (Object.values(filter).some(Boolean) ? '没有符合筛选条件的记录' : '暂无' + label) + '</p>'}
+          <div class="basic-table">
+            <div class="basic-list-columns" aria-hidden="true"><span></span><span>名称</span><span>编码</span><span class="basic-col-action">操作</span></div>
+            <div class="basic-table-body">${rows || '<p class="muted section-note">' + (Object.values(filter).some(Boolean) ? '没有符合筛选条件的记录' : '暂无' + label) + '</p>'}</div>
+          </div>
           ${paginationControls(page, 'basic-page:' + group, label + '分页')}
         </section>
       </div>`;

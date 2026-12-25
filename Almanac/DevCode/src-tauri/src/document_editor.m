@@ -1,3 +1,4 @@
+#import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
@@ -6,24 +7,36 @@
 // Punch out their bounds and let AppKit send their clicks to the host.
 @interface DocumentView : WKWebView
 @property(nonatomic) BOOL blocked;
+@property(nonatomic) BOOL dimmed;
+@property(nonatomic) BOOL revealed;
+@property(nonatomic) BOOL pendingFocus;
 @property(nonatomic, strong) CAShapeLayer *cutouts;
 @end
 
 @implementation DocumentView
+- (CGFloat)targetAlpha {
+    if (!self.revealed) return 0;
+    return self.dimmed ? 0.35 : 1.0;
+}
 - (NSView *)hitTest:(NSPoint)point {
+    if (!self.revealed || self.blocked) return nil;
     NSPoint p = [self convertPoint:point fromView:self.superview];
-    if (self.blocked || (self.cutouts && !CGPathContainsPoint(self.cutouts.path, NULL, p, true))) return nil;
+    if (self.cutouts && !CGPathContainsPoint(self.cutouts.path, NULL, p, true)) return nil;
     return [super hitTest:point];
 }
 - (void)layoutBox:(NSArray *)box {
     NSRect rect = NSMakeRect([box[0] doubleValue], [box[1] doubleValue],
                              [box[2] doubleValue], [box[3] doubleValue]);
     if (!self.superview.isFlipped) rect.origin.y = NSHeight(self.superview.bounds) - NSMaxY(rect);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     self.frame = rect;
     self.hidden = NSIsEmptyRect(rect);
     self.blocked = [box[4] boolValue];
-    self.alphaValue = [box[5] boolValue] ? 0.35 : 1;
-    if (self.blocked && self.window.firstResponder == self)
+    self.dimmed = [box[5] boolValue];
+    self.alphaValue = [self targetAlpha];
+    if (self.blocked) self.pendingFocus = NO;
+    if ((self.blocked || !self.revealed) && self.window.firstResponder == self)
         [self.window makeFirstResponder:self.superview];
     CGMutablePathRef path = CGPathCreateMutable();
     CGPathAddRect(path, NULL, self.bounds);
@@ -40,6 +53,26 @@
     CGPathRelease(path);
     self.cutouts = mask;
     self.layer.mask = mask;
+    [CATransaction commit];
+}
+- (void)revealAnimated:(BOOL)animated {
+    if (self.revealed) return;
+    self.revealed = YES;
+    CGFloat target = [self targetAlpha];
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    if (!animated || reduceMotion || self.hidden) {
+        self.alphaValue = target;
+    } else {
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.16;
+            ctx.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
+            self.animator.alphaValue = target;
+        } completionHandler:nil];
+    }
+    if (self.pendingFocus && !self.hidden && !self.blocked) {
+        self.pendingFocus = NO;
+        [self.window makeFirstResponder:self];
+    }
 }
 @end
 
@@ -132,6 +165,10 @@ void almanac_editor(void *rawView, const unsigned char *data, size_t length,
             [config setURLSchemeHandler:bridge forURLScheme:@"tauri"];
         [config.userContentController addScriptMessageHandler:bridge name:@"documentEditor"];
         DocumentView *editor = [[DocumentView alloc] initWithFrame:NSZeroRect configuration:config];
+        [editor setValue:@NO forKey:@"drawsBackground"];
+        editor.wantsLayer = YES;
+        editor.alphaValue = 0;
+        editor.revealed = NO;
         bridge.editor = editor;
         editor.navigationDelegate = bridge;
         editor.hidden = YES;
@@ -150,9 +187,17 @@ void almanac_editor(void *rawView, const unsigned char *data, size_t length,
         if (![box isKindOfClass:NSArray.class] || box.count < 6) return;
         for (id n in box) if (![n isKindOfClass:NSNumber.class]) return;
         [editor layoutBox:box];
+    } else if ([command isEqual:@"reveal"]) {
+        BOOL animated = ![message[2] isKindOfClass:NSNumber.class] || [message[2] boolValue];
+        [editor revealAnimated:animated];
     } else if ([command isEqual:@"send"] && [message[2] isKindOfClass:NSArray.class]) {
-        if ([[message[2] firstObject] isEqual:@"focus"] && !editor.hidden && !editor.blocked)
-            [host.window makeFirstResponder:editor];
+        if ([[message[2] firstObject] isEqual:@"focus"]) {
+            if (!editor.hidden && !editor.blocked && editor.revealed) {
+                [host.window makeFirstResponder:editor];
+            } else if (!editor.blocked) {
+                editor.pendingFocus = YES;
+            }
+        }
         deliver(editor, message[2]);
     }
 }

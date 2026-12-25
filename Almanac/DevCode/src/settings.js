@@ -10,10 +10,17 @@ import { button, esc, field, icon, problemText, say } from './core/ui.js';
 
 export const modes = [['system', '跟随系统', 'system'], ['light', '浅色', 'sun'], ['dark', '深色', 'moon']];
 export const getMode = preferences => modes.some(([id]) => id === preferences.mode) ? preferences.mode : 'dark';
+export const palettes = [
+  ['obsidian', '流金曜石', '靛蓝微光与深邃层次', '#151821', '#6c72ee', '#f4c430'],
+  ['warm-stone', '暖陶琥珀', '温润纸感与琥珀金光', '#1f1b18', '#d48942', '#f5bf36'],
+  ['ocean-slate', '深海青岚', '清透海蓝与冷静版面', '#111b24', '#2da8e6', '#38c0d4'],
+  ['emerald-ink', '松墨青碧', '沉静青绿与护眼低噪', '#121e1b', '#2ab885', '#42bd7d'],
+];
+export const getPalette = preferences => palettes.some(([id]) => id === preferences.palette) ? preferences.palette : 'obsidian';
 
 const groups = [
   ['all', '常规', 'settings', '应用', '管理常用设置和客户端连接', '默认 启动 版本 资料库'],
-  ['appearance', '外观', 'sun', '应用', '选择应用的默认外观和图标', '主题 深色 浅色 图标 系统 明暗'],
+  ['appearance', '外观', 'sun', '应用', '选择应用的默认外观、配色和图标', '主题 深色 浅色 配色 色彩 风格 曜石 琥珀 青岚 青碧 图标 系统 明暗'],
   ['data', '数据管理', 'database', '数据与隐私', '管理本地资料库、Git 备份和文档图床', '保存位置 迁移 资料库 数据库 git 同步 备份 恢复 令牌 token 图床'],
   ['ai', 'AI 接入', 'link', '集成', '管理客户端的访问范围和操作权限', 'codex antigravity mcp 智能 授权 连接 记录 读写'],
   ['about', '关于', 'about', '信息', '查看 EngDesign 的版本和构建信息', 'EngDesign 作者 版本 版权 更新'],
@@ -74,13 +81,33 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
     </div>`;
   }
 
+  function paletteSwitch() {
+    const active = getPalette(store.preferences);
+    return `<div class="pref-palettes" role="group" aria-label="主题配色">
+      ${palettes.map(([id, label, desc, base, accent, gold]) => `<button type="button" class="pref-palette-card" data-action="settings-palette:${id}" aria-pressed="${id === active}" style="--sw-base:${base};--sw-accent:${accent};--sw-gold:${gold}">
+        <span class="pref-palette-swatches" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="pref-palette-meta"><strong>${label}</strong><span>${desc}</span></span>
+      </button>`).join('')}
+    </div>`;
+  }
+
   function refreshThemeSwitch(root) {
     const control = root.querySelector('.theme-switch');
-    if (!control) return;
-    const mode = getMode(store.preferences);
-    control.dataset.mode = mode;
-    for (const option of control.querySelectorAll('button')) {
-      option.setAttribute('aria-pressed', String(option.dataset.action === 'settings-mode:' + mode));
+    if (control) {
+      const mode = getMode(store.preferences);
+      control.dataset.mode = mode;
+      for (const option of control.querySelectorAll('button')) {
+        option.setAttribute('aria-pressed', String(option.dataset.action === 'settings-mode:' + mode));
+      }
+    }
+    const activePalette = getPalette(store.preferences);
+    for (const option of root.querySelectorAll('.pref-palettes button')) {
+      option.setAttribute('aria-pressed', String(option.dataset.action === 'settings-palette:' + activePalette));
+    }
+    const summary = root.querySelector('[data-palette-summary]');
+    if (summary) {
+      const entry = palettes.find(([id]) => id === activePalette) ?? palettes[0];
+      summary.innerHTML = `<i class="pref-palette-dot" style="background:${entry[4]}" aria-hidden="true"></i>${entry[1]}`;
     }
   }
 
@@ -100,8 +127,11 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
 
   function renderGroup() {
     const prefs = store.preferences;
-    if (group === 'appearance') return section('主题', themeSwitch() +
+    const activePalette = palettes.find(([id]) => id === getPalette(prefs)) ?? palettes[0];
+    if (group === 'appearance') return section('外观模式', themeSwitch() +
       '<p class="pref-help">上方选择会保存为默认外观。应用右上角的临时切换仅在本次使用时生效。</p>') +
+      section('主题配色', paletteSwitch() +
+      '<p class="pref-help">同时适配浅色与深色模式，切换后立即同步到全部工作区与文档视图。</p>') +
       section('应用图标', development
         ? row('开发版图标', '开发版固定使用橙红色拼图图标', `<img src="${esc(appIconUrl)}" width="32" height="32" alt="开发版">`)
         : appIcon.render());
@@ -115,6 +145,8 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
         `<button type="button" class="pref-text-action" data-action="settings-move-library">${icon('edit')}更改保存位置</button>`)) +
       section('私有 Git 仓库', renderGit(prefs)) + section('文档图床', renderImageHost(prefs));
     return section('应用偏好', theme() +
+      row('主题配色', '选择全局色彩风格与氛围层次',
+        `<span class="pref-palette-chip" data-palette-summary><i class="pref-palette-dot" style="background:${activePalette[4]}" aria-hidden="true"></i>${activePalette[1]}</span>`, 'appearance') +
       row('应用图标', '查看应用在系统中显示的图标', `<img src="${esc(appIconUrl)}" width="32" height="32" alt="">`, 'appearance')) +
       section('数据管理', location() +
       row('私有 Git 仓库', '配置仓库、同步或恢复数据', prefs.gitRemote ? '已设置地址' : '未配置', 'data')) +
@@ -549,6 +581,7 @@ export function settingsWorkspace(store, redraw, onRestore = () => {}) {
       else if (key === 'settings-icon-choose') appIcon.choose(origin);
       else if (key === 'settings-icon-default') await appIcon.reset();
       else if (key === 'settings-mode' && modes.some(([id]) => id === value)) await store.preference('mode', value, { refresh });
+      else if (key === 'settings-palette' && palettes.some(([id]) => id === value)) await store.preference('palette', value, { refresh });
       else if (key === 'settings-move-library') {
         const folder = await open({ directory: true, multiple: false, title: '选择空文件夹存放 EngDesign 资料' });
         if (!folder) return;

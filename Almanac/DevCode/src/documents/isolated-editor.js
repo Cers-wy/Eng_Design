@@ -2,13 +2,14 @@ import { decodeImage } from './image-transfer.js';
 import { call } from '../core/api.js';
 
 const light = () => document.documentElement.classList.contains('almanac-light');
+const palette = () => document.documentElement.dataset?.themePalette || 'obsidian';
 
 // The workspace owns the draft. A session identifies a native view and a
 // revision identifies the document displayed in that view.
 export function createIsolatedEditor(container, options) {
   const session = crypto.randomUUID();
-  let revision = 1, sequence = 0, ready = false, closed = false, cursor;
-  let queue = [], lastLayout, lastBackdrop, transport = Promise.resolve();
+  let revision = 1, sequence = 0, ready = false, revealed = false, closed = false, cursor;
+  let queue = [], lastLayout, transport = Promise.resolve();
   const waiting = new Map();
   const listeners = new AbortController();
   const startup = setTimeout(failed, 10000);
@@ -44,15 +45,6 @@ export function createIsolatedEditor(container, options) {
   function layout() {
     if (closed) return;
     const rect = container.getBoundingClientRect();
-    const shell = container.closest('#app')?.getBoundingClientRect();
-    if (shell) {
-      const backdrop = [shell.width, shell.height, shell.left - rect.left, shell.top - rect.top];
-      const signature = backdrop.join(',');
-      if (signature !== lastBackdrop) {
-        lastBackdrop = signature;
-        send('backdrop', ...backdrop);
-      }
-    }
     const modal = document.querySelector('dialog[open]');
     const menu = document.querySelector(':popover-open, .floating-menu');
     const box = [rect.x, rect.y, rect.width, rect.height, !!(modal || menu || container.closest('[inert]')), !!modal];
@@ -115,6 +107,13 @@ export function createIsolatedEditor(container, options) {
     }
     if (version !== revision) return;
     switch (kind) {
+      case 'rendered':
+        if (!revealed) {
+          revealed = true;
+          native('reveal', true);
+        }
+        options.onRendered?.();
+        break;
       case 'heading': options.onHeading?.(value); break;
       case 'input': options.onInput(value, extra ?? undefined); break;
       case 'flushed':
@@ -174,6 +173,7 @@ export function createIsolatedEditor(container, options) {
   window.addEventListener('resize', layout, { signal: listeners.signal });
   layout();
   send('load', options.initialValue, options.live, options.reading, light());
+  if (palette() !== 'obsidian') send('palette', palette());
   return {
     flush, destroy, requestMeasure: layout,
     focus() { layout(); send('focus'); },
@@ -181,7 +181,7 @@ export function createIsolatedEditor(container, options) {
     insertValue: value => send('insert', value),
     linkImage: (local, remote) => send('link-image', local, remote),
     jump: anchor => send('jump', anchor),
-    refreshTheme: () => send('theme', light()),
+    refreshTheme: () => send('theme', light(), palette()),
     setMode: (live, reading) => send('mode', live, reading),
     setValue(text, live, reading, anchor) {
       for (const finish of waiting.values()) finish(false);

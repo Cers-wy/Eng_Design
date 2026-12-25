@@ -370,7 +370,6 @@
 }
 @media (max-width: 640px) {
   .almanac-view .settings-layout.basic-layout { grid-template-columns: minmax(0, 1fr); }
-  .almanac-view .basic-layout .settings-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 #app .invoice-table-scroll { max-width: 100%; overflow-x: auto; }
 #app .invoice-table {
@@ -491,20 +490,29 @@
   .almanac-view .git-config-fields .field { grid-template-columns: minmax(0, 1fr); }
 }
 
-#app .basic-entry { display: flex; align-items: center; }
-#app .basic-entry .basic-row { min-width: 0; flex: 1; }
-#app .basic-toggle { margin-right: 16px; white-space: nowrap; }
-.loading-skeleton { padding: 20px 5%; display: grid; gap: 18px; pointer-events: none; }
-.loading-skeleton > * { height: 14px; border-radius: 4px; background: currentColor; opacity: .08; }
+.loading-skeleton { padding: 20px 5%; display: grid; gap: 16px; pointer-events: none; }
+.loading-skeleton > * {
+  height: 14px;
+  border-radius: 6px;
+  background-color: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  background-image: linear-gradient(90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--text-bright) 9%, transparent) 50%,
+    transparent 100%);
+  background-size: 220% 100%;
+  background-position: 100% 0;
+  animation: almanac-shimmer 1.35s ease-in-out infinite;
+}
 .loading-skeleton > div { width: 32%; height: 22px; margin-bottom: 6px; }
 .loading-skeleton > span:nth-child(3n) { width: 76%; }
 .loading-skeleton > span:nth-child(3n+1) { width: 88%; }
-#app .basic-entry .basic-toggle { width: 42px; flex: none; color: var(--text-muted); }
-#app .basic-entry .basic-toggle:hover { color: var(--brand-d); text-decoration: underline; }
-#app .basic-list .basic-list-columns { margin-inline-end: 58px; }
-#app .basic-name { min-width: 0; display: flex; align-items: center; gap: 6px; }
-#app .basic-name > .issue-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-#app .basic-name > .tag { flex: none; }
+@keyframes almanac-shimmer {
+  0% { background-position: 110% 0; }
+  100% { background-position: -110% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading-skeleton > * { animation: none; background-image: none; }
+}
 .xlsx-fields { padding: 0; margin: 8px 0; max-height:min(342px,38vh); overflow:auto; }
 .xlsx-fields li { min-height:38px; display:flex; align-items:center; border-radius:6px; }
 .xlsx-fields li:hover,.xlsx-fields li.moving { background:var(--row-selected); }

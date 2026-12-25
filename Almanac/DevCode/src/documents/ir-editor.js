@@ -10,6 +10,8 @@ const cdn = new URL('/vditor', document.baseURI).href;
 const dark = () => !document.documentElement.classList.contains('almanac-light');
 const theme = () => dark() ? ['dark', 'dark', 'github-dark'] : ['classic', 'light', 'github'];
 const themePath = cdn + '/dist/css/content-theme';
+const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const nextFrame = fn => typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : queueMicrotask(fn);
 
 export function createLiveMarkdownEditor(container, options) {
   let text = options.initialValue, live = options.live, instance, source, selection, pending = false;
@@ -17,6 +19,7 @@ export function createLiveMarkdownEditor(container, options) {
   let generation = 0, charts, observer, listeners, focusWhenReady = false;
   let revision = 0, pendingHeading;
   let previous, pristine = false;
+  let switchMotion, hasRenderedOnce = false;
   let imageReads = Promise.resolve();
   let queuedImageBytes = 0;
   const paths = new Map();
@@ -45,8 +48,31 @@ export function createLiveMarkdownEditor(container, options) {
   function flush() {
     if (pending && instance) update(instance.getValue());
   }
+  function pulseEnter(element) {
+    switchMotion?.cancel();
+    switchMotion = undefined;
+    if (!element || typeof element.animate !== 'function' || reducedMotion()) return;
+    const animation = element.animate(
+      [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)' }],
+      { duration: 150, easing: 'cubic-bezier(.22, 1, .36, 1)' },
+    );
+    switchMotion = animation;
+    const clear = () => { if (switchMotion === animation) switchMotion = undefined; };
+    animation.onfinish = clear;
+    animation.oncancel = clear;
+  }
+  function finishRender(ticket, expectedRevision, element, animate = false) {
+    if (animate && hasRenderedOnce) pulseEnter(element);
+    nextFrame(() => {
+      if (generation !== ticket || revision !== expectedRevision) return;
+      hasRenderedOnce = true;
+      options.onRendered?.();
+    });
+  }
   function dispose() {
     generation++;
+    switchMotion?.cancel();
+    switchMotion = undefined;
     previous = undefined;
     pristine = false;
     listeners?.abort();
@@ -76,6 +102,7 @@ export function createLiveMarkdownEditor(container, options) {
   async function mount(scrollRatio = 0, anchor) {
     dispose();
     const ticket = generation;
+    const startRevision = revision;
     listeners = new AbortController();
     const { signal } = listeners;
     let editingAlert;
@@ -112,6 +139,7 @@ export function createLiveMarkdownEditor(container, options) {
       container.append(source);
       restore(source);
       if (focusWhenReady) { focusWhenReady = false; focus(); }
+      finishRender(ticket, startRevision, source, true);
     }
     // Opening the library or using plain source does not need Vditor or Lute.
     if (!reading && !live) return mountSource();
@@ -145,11 +173,15 @@ export function createLiveMarkdownEditor(container, options) {
       if (focusWhenReady) { focusWhenReady = false; focus(); }
       const target = page;
       renderReading(target, text, cdn, theme(), options.onResolveImage, () => generation === ticket, signal)
-        .then(() => restore(target)).catch(() => {
+        .then(() => {
+          restore(target);
+          finishRender(ticket, startRevision, target, true);
+        }).catch(() => {
           if (generation !== ticket) return;
           target.textContent = text;
           target.style.whiteSpace = 'pre-wrap';
           options.onError?.('预览加载失败，已显示 Markdown 原文');
+          finishRender(ticket, startRevision, target, true);
         });
       return;
     }
@@ -194,6 +226,7 @@ export function createLiveMarkdownEditor(container, options) {
         decorateMarkdownBlocks(editor.vditor.ir.element);
         if (focusWhenReady) { focusWhenReady = false; focus(); }
         restore(editor.vditor.ir.element);
+        finishRender(ticket, startRevision, editor.vditor.ir.element, true);
       },
     });
     const markEdited = () => { pending = true; pristine = false; };
@@ -351,6 +384,7 @@ export function createLiveMarkdownEditor(container, options) {
       if (anchor) {
         try { followAnchor(ir.element, anchor); } catch (error) { options.onError?.(error.message); }
       }
+      finishRender(generation, revision, ir.element, true);
     },
     setMode(nextLive, nextReading) {
       flush();

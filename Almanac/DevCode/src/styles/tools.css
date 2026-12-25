@@ -46,7 +46,7 @@
   color: var(--ink-3); border: 0;
 }
 .json-editor .cm-activeLine, .json-editor .cm-activeLineGutter {
-  background: color-mix(in srgb, var(--brand-50) 52%, transparent);
+  background: color-mix(in srgb, var(--accent-indigo) 10%, transparent);
 }
 .json-editor .cm-cursor { border-left-color: var(--brand-d); }
 .json-editor .cm-editor .cm-selectionLayer .cm-selectionBackground { background: var(--brand-100); }
@@ -76,16 +76,28 @@
   gap: 12px;
 }
 .tool-card {
-  display: flex; align-items: flex-start; gap: 8px; padding: 14px 12px; min-width: 0; min-height: 84px;
-  color: var(--ink); border: 1px solid var(--workspace-edge); border-radius: var(--control-radius);
+  display: flex; align-items: flex-start; gap: 10px; padding: 14px 14px; min-width: 0; min-height: 84px;
+  color: var(--ink); border: 1px solid var(--workspace-edge); border-radius: var(--radius-md);
   background: var(--workspace-raised); text-align: start;
+  transition: background .16s ease, border-color .16s ease, transform .18s cubic-bezier(.22, 1, .36, 1), box-shadow .18s ease;
 }
-.tool-card > svg { margin-block-start: 2px; color: var(--brand-d); flex: none; }
+.tool-card > svg { margin-block-start: 2px; color: var(--palette-rose, var(--brand-d)); flex: none; transition: transform .16s ease; }
 .tool-card > span { min-width: 0; }
 .tool-card strong, .tool-card small { display: block; overflow-wrap: anywhere; }
-.tool-card small { margin-block-start: 8px; color: var(--ink-3); font-size: var(--font-size-caption); }
-.tool-card:hover, .tool-card[aria-current="true"] { border-color: var(--brand-d); background: var(--brand-50); }
-.tool-card:focus-visible { outline: 2px solid var(--brand-d); outline-offset: -2px; }
+.tool-card small { margin-block-start: 6px; color: var(--ink-3); font-size: var(--font-size-caption); }
+.tool-card:hover {
+  border-color: color-mix(in srgb, var(--accent-indigo-bright) 48%, var(--workspace-edge));
+  background: var(--bg-hover);
+  transform: translateY(-1.5px);
+}
+.tool-card[aria-current="true"] {
+  border-color: color-mix(in srgb, var(--accent-indigo) 46%, var(--workspace-edge));
+  background: color-mix(in srgb, var(--accent-indigo) 14%, var(--bg-active));
+}
+.tool-card:focus-visible { outline: 2px solid var(--accent-indigo-bright); outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) {
+  .tool-card, .tool-card > svg { transition: none; transform: none; }
+}
 .tool-split {
   flex: 1; display: grid;
   grid-template-columns: calc(var(--tool-card-width) + 2 * var(--tool-space)) minmax(0, 1fr);
