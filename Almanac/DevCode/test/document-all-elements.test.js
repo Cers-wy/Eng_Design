@@ -223,3 +223,12 @@ test('temporary CJK boundaries preserve code, literal marks, escaped stars and l
   assert.equal(decodeURIComponent(element.querySelector('a').getAttribute('href')), 'https://example.com/这是**“内容”**示例');
   for (const code of Array.from(element.querySelectorAll('code'))) assert.equal(code.textContent.trim(), '这是**“内容”**示例');
 });
+
+test('reading.css keeps collapsed inline IR markers inline and strokes dark Mermaid transitions without filling them', () => {
+  const css = readFileSync(new URL('../src/documents/reading.css', import.meta.url), 'utf8');
+  assert.match(css, /\.vditor-ir__node:not\(\.vditor-ir__node--expand\)\s*>\s*span\.vditor-ir__marker\s*\{[^}]*display:\s*inline;[^}]*font-size:\s*0;/);
+  const fillRule = css.match(/& :is\([^)]+\)\s*\{\s*fill:\s*var\(--diagram-text\)\s*!important;\s*\}/);
+  const strokeRule = css.match(/& :is\([^)]+\)\s*\{\s*stroke:\s*var\(--diagram-line\)\s*!important;\s*\}/);
+  assert.ok(fillRule && !fillRule[0].includes('.transition'));
+  assert.ok(strokeRule && strokeRule[0].includes('.transition,'));
+});

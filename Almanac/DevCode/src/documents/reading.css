@@ -67,6 +67,10 @@
 .document-editor-host .vditor-reset {
   &::selection, & *::selection { background: var(--md-selection); }
   & .vditor-ir__marker { transition: none; }
+  /* Avoid WebKit misaligning list markers when an item starts with a 0x0 hidden inline-block marker. */
+  & .vditor-ir__node:not(.vditor-ir__node--expand) > span.vditor-ir__marker {
+    display: inline; font-size: 0; line-height: 0; letter-spacing: 0;
+  }
   & :is(h1,h2,h3,h4,h5,h6) {
     position: relative; margin: 26px 0 14px; border: 0; padding: 0;
     font-weight: 700; line-height: 1.4; letter-spacing: 2px; color: var(--md-title);
@@ -141,7 +145,7 @@
   }
   & img:not(.emoji) { max-width: 100%; height: auto; border: none; border-radius: 8px; margin: 16px auto 0; }
   & :not(pre) > code:not(.hljs):not(.highlight-chroma) {
-    padding: 3px 5px; border-radius: 4px; background: var(--md-chip); color: var(--md-code);
+    padding: 1px 5px; border-radius: 4px; background: var(--md-chip); color: var(--md-code);
     font: 14px/1.5 var(--md-mono); box-decoration-break: clone; -webkit-box-decoration-break: clone;
   }
   & h1 > code:not(.hljs):not(.highlight-chroma) { font-size: 26px; }
@@ -175,7 +179,7 @@
   & table tr, & table tbody tr:nth-child(2n) { background: transparent; border: none; }
   & table :is(th,td) {
     padding: 8px 10px; border: none; white-space: pre-wrap; height: auto; vertical-align: top;
-    background: transparent; min-width: 5em; word-break: normal; overflow-wrap: anywhere;
+    background: transparent; min-width: 5em; word-break: normal; overflow-wrap: break-word;
   }
   & table :is(th,td) + :is(th,td) { border-left: 1px solid var(--md-rule); }
   & table :is(th,td):not([align]) { text-align: left; }
@@ -228,10 +232,10 @@
 :root:not(.almanac-light) .document-editor-host :is(.language-mermaid,.document-mermaid-preview,.cm-md-mermaid-stage) svg {
   --diagram-text: #f7f6f1;
   --diagram-line: #d8dbeb;
-  & :is(.messageText,.loopText,.labelText,.titleText,.titleText tspan,.taskTextOutsideRight,.taskTextOutsideLeft,.sectionTitle,.tick text,.pieTitleText,.legend text,.gitTitleText,.branch-label,.cluster-label text,.edgeLabel text,.edgeLabel tspan,.transition,.relationLabel) {
+  & :is(.messageText,.loopText,.labelText,.titleText,.titleText tspan,.taskTextOutsideRight,.taskTextOutsideLeft,.sectionTitle,.tick text,.pieTitleText,.legend text,.gitTitleText,.branch-label,.cluster-label text,.edgeLabel text,.edgeLabel tspan,.relationLabel) {
     fill: var(--diagram-text) !important;
   }
-  & :is(.messageLine0,.messageLine1,.actor-line,.loopLine,.flowchart-link,.edgePath path,.relation,.transition path,.relationshipLine,.section-line,.tick line,.grid .tick line,.timeline) {
+  & :is(.messageLine0,.messageLine1,.actor-line,.loopLine,.flowchart-link,.edgePath path,.relation,.transition,.transition path,.relationshipLine,.section-line,.tick line,.grid .tick line,.timeline) {
     stroke: var(--diagram-line) !important;
   }
   & marker :is(path,polygon) { fill: var(--diagram-line) !important; stroke: var(--diagram-line) !important; }
